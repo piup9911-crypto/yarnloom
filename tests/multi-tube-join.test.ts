@@ -32,7 +32,7 @@ describe("Phase 1: Generic Multi-Tube Join / Branch Merge Engine", () => {
     expect(graph.rounds[5].branch?.isBranchStart).toBe(true);
     expect(graph.branchJoinMap?.[10]).toEqual([4, 9]);
     expect(graph.joinOrderedParents?.[10]?.length).toBe(24);
-    expect(graph.joinSeamPairs?.length).toBe(4);
+    expect(graph.joinSeamPairs?.length).toBe(1);
     // Rounds AFTER the join must stay continuously connected (never reset as a new branch!)
     expect(graph.rounds[11].branch?.isBranchStart).toBeFalsy();
     expect(graph.nodes[graph.roundRanges[11].start].parents.length).toBeGreaterThan(0);

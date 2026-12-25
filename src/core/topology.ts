@@ -73,19 +73,11 @@ export function buildTopology(parsed: ParseResult): TopologyGraph {
         const srcL = roundNodeIds[joinSources[0]] ?? [];
         const srcR = roundNodeIds[joinSources[1]] ?? [];
         if (srcL.length >= 2 && srcR.length >= 2) {
-          const mL = srcL.length;
           const mR = srcR.length;
           const halfR = Math.floor(mR / 2);
-          // Front-to-front, back-to-back & cross-locked X-mirror-symmetric seam stitches
-          // keeping the two 12X tubes hugging tightly in a true figure-8 (∞) waist with ZERO gap or twist!
-          const lBack = srcL[0];
-          const lFront = srcL[mL - 1];
-          const rBack = srcR[(halfR - 1 + mR) % mR];
-          const rFront = srcR[halfR];
-          joinSeamPairs.push([lBack, rBack]);
-          joinSeamPairs.push([lFront, rFront]);
-          joinSeamPairs.push([lBack, rFront]);
-          joinSeamPairs.push([lFront, rBack]);
+          // True single-point slip-stitch kiss (`从第一个耳朵第一针引拔相连`):
+          // touches ONLY the single tangent stitch between the two round ears — NEVER flattens or glues the ear walls together!
+          joinSeamPairs.push([srcL[0], srcR[halfR]]);
         }
       } else {
         for (let b = 0; b < seamNodePerBranch.length; b++) {
