@@ -1,0 +1,2333 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import {
+  TransformControls,
+  type TransformControlsMode
+} from "three/examples/jsm/controls/TransformControls.js";
+import type { PartTransform, StitchArchetype, StitchNode, TopologyGraph, YarnStyle } from "../core/types";
+import { createStitchGeometryLibrary, type StitchGeometryLibrary } from "./stitch-geometry";
+import {
+  applySymmetryTransform,
+  buildSnowmanAssemblySceneGroup,
+  extractSnowmanLandmarks,
+  getAccessoryAnchorPosition,
+  mirrorPartId,
+  parsePartId,
+  resolveSideTransform,
+  type CompiledAccessoryPart,
+  type SnowmanLandmarks
+} from "./snowman-assembly";
+import {
+  BLUSH_COLORS,
+  EMBROIDERY_COLORS,
+  buildSurfaceCraftSceneGroup,
+  computeBlushTintMap,
+  disposeSurfaceCraftGroup,
+  getStitchNodeId,
+  type StitchHoleRef,
+  type SurfaceCraftBuildOptions,
+  type SurfaceCraftState
+} from "./surface-craft";
+import { createYarnTextures, type YarnTextureSet } from "./yarn-textures";
+
+export type RenderViewStyle = "yarn" | "strain" | "skeleton" | "follow";
+export type InteractMode = "orbit" | "embroidery" | "blush" | "tug";
+export type GizmoMode = "translate" | "rotate" | "scale" | "pin";
+
+export interface SelectedStitchRef {
+  partId: string;
+  nodeId: number;
+  groupNodeIds?: number[];
+}
+
+export interface SceneCallbacks {
+  onGrabStart: (nodeId: number, x: number, y: number, z: number) => void;
+  onGrabMove: (x: number, y: number, z: number) => void;
+  onGrabEnd: () => void;
+  onSelectRound: (roundIndex: number) => void;
+  onSelectPart?: (partId: string | null) => void;
+  onSelectStitch?: (partId: string | null, nodeId: number | null) => void;
+  onPartContextMenu?: (partId: string, clientX: number, clientY: number) => void;
+  onPartTransformChange?: (partId: string, transform: PartTransform, liveDragging: boolean) => void;
+  onHoverStitchHole?: (hole: StitchHoleRef | null) => void;
+  onEmbroideryClickHole?: (hole: StitchHoleRef) => void;
+  onEmbroideryFinishStroke?: () => void;
+  onBlushDab?: (hole: StitchHoleRef) => void;
+}
+
+const ARCHETYPES: StitchArchetype[] = ["sc", "hdc", "dc", "fpdc", "bpdc", "tr", "sl", "ch"];
+
+function strainToColor(strain: number, gapRisk: number, out: THREE.Color): void {
+  if (gapRisk > 0.35) {
+    out.setRGB(0.84, 0.22, 0.18);
+    return;
+  }
+  const t = Math.max(-1, Math.min(1, strain * 4.8));
+  if (t >= 0) {
+    out.setRGB(
+      0.86 + (0.76 - 0.86) * t,
+      0.81 + (0.24 - 0.81) * t,
+      0.72 + (0.19 - 0.72) * t
+    );
+  } else {
+    const u = -t;
+    out.setRGB(
+      0.86 + (0.24 - 0.86) * u,
+      0.81 + (0.45 - 0.81) * u,
+      0.72 + (0.66 - 0.72) * u
+    );
+  }
+}
+
+export class CrochetScene3D {
+  private container: HTMLElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private callbacks: SceneCallbacks;
+
+  private textures: YarnTextureSet;
+  private geomLib: StitchGeometryLibrary;
+  private yarnMaterial: THREE.MeshPhysicalMaterial;
+
+  private instancedMeshes = new Map<StitchArchetype, THREE.InstancedMesh>();
+  private instanceToNode = new Map<StitchArchetype, number[]>();
+  private skeletonLines: THREE.LineSegments | null = null;
+  private stuffingCoreMesh: THREE.Mesh | null = null;
+  private stuffingCoreMaterial: THREE.MeshStandardMaterial;
+  private stuffingAmount = 0;
+  private assemblyGroup: THREE.Group | null = null;
+  private compiledAccessories: CompiledAccessoryPart[] = [];
+  private visibleAccessoryIds = new Set<string>();
+  private showSnowmanFinishing = false;
+  private lastLandmarks: SnowmanLandmarks | null = null;
+  private latestHoodPos: Float32Array<ArrayBufferLike> | undefined = undefined;
+  private highlightPartId = "body";
+  private selectedPartId: string | null = null;
+  private selectedStitch: SelectedStitchRef | null = null;
+  private selectedStitchGroupSet = new Set<number>();
+  private symmetryEnabled = true;
+  private gizmoMode: GizmoMode = "translate";
+  private gizmoPivot: THREE.Object3D;
+  private transformControls: TransformControls;
+  private selectionBox: THREE.BoxHelper | null = null;
+  private mirrorSelectionBox: THREE.BoxHelper | null = null;
+  private isGizmoDragging = false;
+  private isPinDragging = false;
+  private lastGizmoDragEndMs = 0;
+  private bodyVisible = true;
+  private soloInspectMode = false;
+  private longPressTimer = 0;
+  private longPressTriggered = false;
+  private rightDownXY = { x: 0, y: 0 };
+  private dragStartPivotPos = new THREE.Vector3();
+  private dragStartTf: PartTransform = {
+    offsetX: 0,
+    offsetY: 0,
+    offsetZ: 0,
+    pitchDeg: 0,
+    yawDeg: 0,
+    rollDeg: 0,
+    scale: 1,
+    openDeg: 0
+  };
+  private pointerDownXY = { x: 0, y: 0 };
+  private partTransforms: Record<string, PartTransform> = {};
+  private assemblyDirty = false;
+  private surfaceCraft: SurfaceCraftState = { embroidery: [], blushDabs: [] };
+  private surfaceCraftGroup: THREE.Group | null = null;
+  private surfaceCraftDirty = false;
+  private blushTintMap: Float32Array = new Float32Array(0);
+  private blushTintDirty = false;
+  private pendingEmbroideryPoints: StitchHoleRef[] = [];
+  private hoverStitchHole: StitchHoleRef | null = null;
+  private embroideryTool: { color: string; plies: 2 | 4; symmetric: boolean } = {
+    color: EMBROIDERY_COLORS[0].hex,
+    plies: 4,
+    symmetric: true
+  };
+  private blushTool = {
+    color: BLUSH_COLORS[0].hex,
+    radius: 1.55,
+    opacity: 0.52,
+    symmetric: true
+  };
+  private isBlushPainting = false;
+  private lastBlushPaintPos = new THREE.Vector3(Infinity, Infinity, Infinity);
+  private drawstringGroup: THREE.Group;
+  private drawstringMaterial: THREE.MeshPhysicalMaterial;
+  private woodMaterial: THREE.MeshStandardMaterial;
+  private drawstringAmount = 0;
+  private shadowDisc: THREE.Mesh;
+  private grabRing: THREE.Mesh;
+  private stitchFocusRing: THREE.Mesh;
+
+  private graph: TopologyGraph | null = null;
+  private latestPos: Float32Array<ArrayBufferLike> = new Float32Array(0);
+  private latestStrain: Float32Array<ArrayBufferLike> = new Float32Array(0);
+  private latestGapRisk: Float32Array<ArrayBufferLike> = new Float32Array(0);
+  private activeRoundLimit = 999;
+  private growthStitchCount: number | undefined = undefined;
+  private selectedRound = -1;
+  private renderStyle: RenderViewStyle = "yarn";
+  private yarnStyle: YarnStyle = "yu";
+  private yarnPlumpness = 1.06;
+  private interactMode: InteractMode = "orbit";
+
+  private raycaster = new THREE.Raycaster();
+  private pointer = new THREE.Vector2();
+  private dragPlane = new THREE.Plane();
+  private dragIntersect = new THREE.Vector3();
+  private grabbedNodeId = -1;
+
+  private rafId = 0;
+  private resizeObserver: ResizeObserver;
+
+  // Reusable scratch math objects
+  private tmpMat = new THREE.Matrix4();
+  private tmpBasis = new THREE.Matrix4();
+  private tmpPos = new THREE.Vector3();
+  private tmpParent = new THREE.Vector3();
+  private tmpPrev = new THREE.Vector3();
+  private tmpNext = new THREE.Vector3();
+  private tmpU = new THREE.Vector3();
+  private tmpT = new THREE.Vector3();
+  private tmpN = new THREE.Vector3();
+  private tmpCentroid = new THREE.Vector3();
+  private tmpOut = new THREE.Vector3();
+  private tmpColor = new THREE.Color();
+  private tmpBlushColor = new THREE.Color();
+  private tmpStitchGold = new THREE.Color("#ffcf54");
+  private tmpDimTarget = new THREE.Color("#e8e1d5");
+  private tmpHiTarget = new THREE.Color("#dc6842");
+
+  constructor(container: HTMLElement, callbacks: SceneCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color("#dbd1c2");
+
+    const w = Math.max(300, container.clientWidth);
+    const h = Math.max(300, container.clientHeight);
+    this.camera = new THREE.PerspectiveCamera(36, w / h, 0.1, 250);
+    this.camera.position.set(0, 14, 10);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      preserveDrawingBuffer: true
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setSize(w, h);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
+    container.appendChild(this.renderer.domElement);
+
+    // Warm balanced window craft-photography lighting: shows crisp 4-ply cotton twist & compact YU x-beads
+    // without either flat clay washout or harsh pitch-black holes.
+    const hemi = new THREE.HemisphereLight("#fffdf8", "#bcaea0", 0.84);
+    this.scene.add(hemi);
+
+    const key = new THREE.DirectionalLight("#fff7ea", 1.64);
+    key.position.set(13, 16, 12);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.camera.near = 2;
+    key.shadow.camera.far = 48;
+    const sBound = 14;
+    key.shadow.camera.left = -sBound;
+    key.shadow.camera.right = sBound;
+    key.shadow.camera.top = sBound;
+    key.shadow.camera.bottom = -sBound;
+    key.shadow.bias = -0.0005;
+    key.shadow.normalBias = 0.05;
+    key.shadow.radius = 3.2;
+    this.scene.add(key);
+
+    const fill = new THREE.DirectionalLight("#eef2f8", 0.48);
+    fill.position.set(-12, 5, 10);
+    this.scene.add(fill);
+
+    const rim = new THREE.DirectionalLight("#ffedd4", 0.56);
+    rim.position.set(-8, 12, -14);
+    this.scene.add(rim);
+
+    // Soft studio table contact shadow
+    const shadowCanvas = document.createElement("canvas");
+    shadowCanvas.width = 128;
+    shadowCanvas.height = 128;
+    const sCtx = shadowCanvas.getContext("2d")!;
+    const grad = sCtx.createRadialGradient(64, 64, 6, 64, 64, 62);
+    grad.addColorStop(0, "rgba(62, 49, 36, 0.16)");
+    grad.addColorStop(0.65, "rgba(62, 49, 36, 0.05)");
+    grad.addColorStop(1, "rgba(62, 49, 36, 0)");
+    sCtx.fillStyle = grad;
+    sCtx.fillRect(0, 0, 128, 128);
+    const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+    this.shadowDisc = new THREE.Mesh(
+      new THREE.PlaneGeometry(22, 22),
+      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
+    );
+    this.shadowDisc.rotation.x = -Math.PI / 2;
+    this.shadowDisc.position.y = -3.0;
+    this.scene.add(this.shadowDisc);
+
+    this.grabRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.45, 0.62, 24),
+      new THREE.MeshBasicMaterial({
+        color: "#b85337",
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9
+      })
+    );
+    this.grabRing.visible = false;
+    this.scene.add(this.grabRing);
+
+    this.stitchFocusRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.36, 0.56, 28),
+      new THREE.MeshBasicMaterial({
+        color: "#ffcf54",
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.94,
+        depthTest: false
+      })
+    );
+    this.stitchFocusRing.renderOrder = 10;
+    this.stitchFocusRing.visible = false;
+    this.scene.add(this.stitchFocusRing);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minDistance = 3.2;
+    this.controls.maxDistance = 48;
+
+    this.textures = createYarnTextures();
+    this.geomLib = createStitchGeometryLibrary();
+
+    // Physical cloth/wool microfiber Sheen BRDF for authentic fuzzy combed-cotton softness!
+    this.yarnMaterial = new THREE.MeshPhysicalMaterial({
+      color: "#ffffff",
+      map: this.textures.albedoMap,
+      bumpMap: this.textures.bumpMap,
+      bumpScale: 0.066,
+      roughnessMap: this.textures.roughnessMap,
+      roughness: 0.94,
+      metalness: 0.0,
+      sheen: 0.72,
+      sheenRoughness: 0.76,
+      sheenColor: new THREE.Color("#fffaf2")
+    });
+
+    this.drawstringGroup = new THREE.Group();
+    this.scene.add(this.drawstringGroup);
+    this.drawstringMaterial = this.yarnMaterial.clone();
+    this.woodMaterial = new THREE.MeshStandardMaterial({
+      color: "#d4b48c",
+      roughness: 0.55,
+      metalness: 0.04
+    });
+
+    // Soft luminous warm-white PP cotton inner stuffing core (eliminates pitch-black cavities
+    // and gently reveals white cotton when over-stuffed > 92%!)
+    this.stuffingCoreMaterial = new THREE.MeshStandardMaterial({
+      color: "#faf7f2",
+      emissive: new THREE.Color("#2e2b26"),
+      emissiveIntensity: 0.85,
+      roughness: 0.99,
+      metalness: 0.0,
+      side: THREE.DoubleSide
+    });
+
+    // C4D / Blender-style 3D TransformControls attached to a persistent pivot so dragging never drops on rebuild
+    this.gizmoPivot = new THREE.Object3D();
+    this.scene.add(this.gizmoPivot);
+    this.transformControls = new TransformControls(this.camera, this.renderer.domElement);
+    this.transformControls.setSize(0.76);
+    this.transformControls.setSpace("world");
+    this.scene.add(this.transformControls.getHelper());
+    this.bindTransformControlsEvents();
+
+    this.bindPointerEvents();
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+
+    const loop = () => {
+      this.rafId = requestAnimationFrame(loop);
+      this.controls.update();
+      if (this.grabRing.visible) {
+        this.grabRing.quaternion.copy(this.camera.quaternion);
+      }
+      if (this.stitchFocusRing.visible) {
+        this.stitchFocusRing.quaternion.copy(this.camera.quaternion);
+      }
+      this.renderer.render(this.scene, this.camera);
+    };
+    loop();
+  }
+
+  public setTopology(graph: TopologyGraph): void {
+    this.graph = graph;
+    this.growthStitchCount = undefined;
+    this.hoverStitchHole = null;
+    this.pendingEmbroideryPoints = [];
+    this.selectedStitch = null;
+    this.selectedStitchGroupSet.clear();
+    this.stitchFocusRing.visible = false;
+    this.isBlushPainting = false;
+    this.lastBlushPaintPos.set(Infinity, Infinity, Infinity);
+    this.lastLandmarks = null;
+    this.assemblyDirty = true;
+    this.blushTintMap = new Float32Array(0);
+    this.blushTintDirty = true;
+    this.surfaceCraftDirty = true;
+    this.clearSurfaceCraftGroup();
+    this.rebuildInstancedMeshes();
+    this.rebuildSkeletonMesh();
+    this.rebuildStuffingCoreMesh();
+  }
+
+  public setSelectedStitch(sel: SelectedStitchRef | null): void {
+    const prevPart = this.selectedStitch?.partId ?? null;
+    const nextPart = sel?.partId ?? null;
+    this.selectedStitch = sel
+      ? {
+          partId: sel.partId,
+          nodeId: sel.nodeId,
+          groupNodeIds: sel.groupNodeIds ? [...sel.groupNodeIds] : undefined
+        }
+      : null;
+    this.selectedStitchGroupSet.clear();
+    if (sel) {
+      this.selectedStitchGroupSet.add(sel.nodeId);
+      if (sel.groupNodeIds) {
+        for (const nid of sel.groupNodeIds) this.selectedStitchGroupSet.add(nid);
+      }
+    }
+    if ((prevPart && prevPart !== "body") || (nextPart && nextPart !== "body")) {
+      this.assemblyDirty = true;
+    }
+    this.refreshInstances();
+  }
+
+  public setSymmetryEnabled(enabled: boolean): void {
+    if (this.symmetryEnabled === enabled) return;
+    this.symmetryEnabled = enabled;
+    this.syncSelectionBox();
+  }
+
+  public setSoloInspectMode(active: boolean): void {
+    if (this.soloInspectMode === active) return;
+    this.soloInspectMode = active;
+    if (active) {
+      this.isGizmoDragging = false;
+      this.isPinDragging = false;
+      this.selectedPartId = null;
+      this.clearSelectionBoxes();
+      this.transformControls.detach();
+      if (this.interactMode === "orbit") {
+        this.renderer.domElement.style.cursor = "pointer";
+      }
+    } else {
+      if (this.interactMode === "orbit") {
+        this.renderer.domElement.style.cursor =
+          this.gizmoMode === "pin" && this.selectedPartId ? "crosshair" : "grab";
+      }
+      this.syncSelectionBox();
+      this.syncGizmoPivot();
+    }
+  }
+
+  public setBodyVisible(visible: boolean): void {
+    if (this.bodyVisible === visible) return;
+    this.bodyVisible = visible;
+    const showYarn = this.bodyVisible && this.renderStyle !== "skeleton";
+    for (const mesh of this.instancedMeshes.values()) {
+      mesh.visible = showYarn;
+    }
+    if (this.skeletonLines) {
+      this.skeletonLines.visible = this.bodyVisible && this.renderStyle === "skeleton";
+    }
+    this.drawstringGroup.visible = this.bodyVisible;
+    if (!this.bodyVisible) {
+      if (this.stuffingCoreMesh) this.stuffingCoreMesh.visible = false;
+      if (this.surfaceCraftGroup) this.surfaceCraftGroup.visible = false;
+      if (this.selectedStitch?.partId === "body") {
+        this.stitchFocusRing.visible = false;
+      }
+    }
+    this.refreshInstances();
+  }
+
+  public focusOnPart(partId: string | null): void {
+    if (!partId || partId === "body") {
+      this.fitCamera(false);
+      return;
+    }
+    if (!this.assemblyGroup || !this.assemblyGroup.visible) return;
+    const { baseId } = parsePartId(partId);
+    const box = new THREE.Box3();
+    for (const child of this.assemblyGroup.children) {
+      const childPid = typeof child.userData?.partId === "string" ? (child.userData.partId as string) : null;
+      const bridgeOf = typeof child.userData?.bridgeOf === "string" ? (child.userData.bridgeOf as string) : null;
+      const matches =
+        (childPid !== null && (childPid === partId || parsePartId(childPid).baseId === baseId)) ||
+        bridgeOf === baseId;
+      if (matches) {
+        box.expandByObject(child);
+      }
+    }
+    if (box.isEmpty()) return;
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+    const sphere = new THREE.Sphere();
+    box.getBoundingSphere(sphere);
+    const radius = Math.max(0.8, sphere.radius);
+    const dist = Math.max(4.5, radius * 3.1);
+    const viewDir = new THREE.Vector3().subVectors(this.camera.position, this.controls.target);
+    if (viewDir.lengthSq() < 1e-4) {
+      viewDir.set(0.24, 0.18, 1.0).normalize();
+    } else {
+      viewDir.normalize();
+    }
+    this.controls.target.copy(center);
+    this.camera.position.copy(center).addScaledVector(viewDir, dist);
+    this.controls.update();
+  }
+
+  public setSurfaceCraft(craft: SurfaceCraftState): void {
+    this.surfaceCraft = craft;
+    this.surfaceCraftDirty = true;
+    this.blushTintDirty = true;
+    this.refreshInstances();
+  }
+
+  public setPendingEmbroideryPoints(points: StitchHoleRef[]): void {
+    this.pendingEmbroideryPoints = points.map((p) => ({ round: p.round, indexInRound: p.indexInRound }));
+    this.surfaceCraftDirty = true;
+    this.updateSurfaceCraftGroup();
+  }
+
+  public setEmbroideryTool(opts: { color: string; plies: 2 | 4; symmetric: boolean }): void {
+    this.embroideryTool = { ...opts };
+    this.surfaceCraftDirty = true;
+    this.updateSurfaceCraftGroup();
+  }
+
+  public setBlushTool(opts: { color: string; radius: number; opacity: number; symmetric: boolean }): void {
+    this.blushTool = { ...opts };
+    this.surfaceCraftDirty = true;
+    this.updateSurfaceCraftGroup();
+  }
+
+  public setYarnStyle(style: YarnStyle): void {
+    if (this.yarnStyle === style) return;
+    this.yarnStyle = style;
+    const scMesh = this.instancedMeshes.get("sc");
+    if (scMesh) {
+      scMesh.geometry = this.geomLib.getGeometry("sc", this.yarnStyle);
+    }
+    this.assemblyDirty = true;
+    this.refreshInstances();
+  }
+
+  private isSelectedPartVisible(partId: string): boolean {
+    if (partId === "finishing") return this.showSnowmanFinishing;
+    const { baseId } = parsePartId(partId);
+    return this.visibleAccessoryIds.has(partId) || this.visibleAccessoryIds.has(baseId);
+  }
+
+  public setAccessoryAssembly(
+    parts: CompiledAccessoryPart[],
+    visibleIds: Set<string>,
+    showFinishing: boolean,
+    partTransforms?: Record<string, PartTransform>
+  ): void {
+    this.compiledAccessories = parts;
+    this.visibleAccessoryIds = new Set(visibleIds);
+    this.showSnowmanFinishing = showFinishing;
+    if (partTransforms) this.partTransforms = partTransforms;
+    if (this.selectedPartId && !this.isSelectedPartVisible(this.selectedPartId)) {
+      this.selectedPartId = null;
+    }
+    this.assemblyDirty = true;
+    this.refreshInstances();
+    this.syncSelectionBox();
+    this.syncGizmoPivot();
+  }
+
+  public setSelectedPart(partId: string | null): void {
+    if (this.soloInspectMode) {
+      this.selectedPartId = null;
+      this.clearSelectionBoxes();
+      this.transformControls.detach();
+      return;
+    }
+    this.selectedPartId = partId;
+    this.syncSelectionBox();
+    this.syncGizmoPivot();
+    if (this.interactMode === "orbit") {
+      this.renderer.domElement.style.cursor =
+        this.gizmoMode === "pin" && this.selectedPartId ? "crosshair" : "grab";
+    }
+  }
+
+  public setGizmoMode(mode: GizmoMode): void {
+    this.gizmoMode = mode;
+    this.syncGizmoPivot();
+    if (this.interactMode === "orbit") {
+      this.renderer.domElement.style.cursor = this.soloInspectMode
+        ? "pointer"
+        : mode === "pin" && this.selectedPartId
+        ? "crosshair"
+        : "grab";
+    }
+  }
+
+  private getDefaultTransform(): PartTransform {
+    return { offsetX: 0, offsetY: 0, offsetZ: 0, pitchDeg: 0, yawDeg: 0, rollDeg: 0, scale: 1, openDeg: 0 };
+  }
+
+  private resolvePartTransform(partId: string): PartTransform {
+    const { baseId, side } = parsePartId(partId);
+    if (side !== 0) {
+      return resolveSideTransform(this.partTransforms, baseId, side);
+    }
+    const existing = this.partTransforms[partId];
+    return existing ? { ...existing } : this.getDefaultTransform();
+  }
+
+  private bindTransformControlsEvents(): void {
+    this.transformControls.addEventListener("dragging-changed", (ev) => {
+      const dragging = Boolean((ev as { value?: unknown }).value);
+      this.isGizmoDragging = dragging;
+      this.controls.enabled = !dragging && this.interactMode !== "tug";
+      if (dragging && this.selectedPartId) {
+        this.dragStartPivotPos.copy(this.gizmoPivot.position);
+        this.dragStartTf = this.resolvePartTransform(this.selectedPartId);
+      } else if (!dragging && this.selectedPartId) {
+        this.lastGizmoDragEndMs = performance.now();
+        const id = this.selectedPartId;
+        const tf = this.resolvePartTransform(id);
+        this.syncGizmoPivot();
+        this.callbacks.onPartTransformChange?.(id, { ...tf }, false);
+      }
+    });
+
+    this.transformControls.addEventListener("objectChange", () => {
+      if (!this.isGizmoDragging || !this.selectedPartId) return;
+      const id = this.selectedPartId;
+      const { side } = parsePartId(id);
+      const base = this.dragStartTf;
+      const next: PartTransform = { ...base };
+      const mode = this.transformControls.getMode();
+      if (mode === "translate") {
+        const dx = this.gizmoPivot.position.x - this.dragStartPivotPos.x;
+        const dy = this.gizmoPivot.position.y - this.dragStartPivotPos.y;
+        const dz = this.gizmoPivot.position.z - this.dragStartPivotPos.z;
+        const deltaOutward = side === -1 ? -dx : dx;
+        next.offsetX = Math.max(-2.5, Math.min(2.5, Number((base.offsetX + deltaOutward).toFixed(2))));
+        next.offsetY = Math.max(-3.0, Math.min(3.0, Number((base.offsetY + dy).toFixed(2))));
+        next.offsetZ = Math.max(-3.0, Math.min(3.0, Number((base.offsetZ + dz).toFixed(2))));
+      } else if (mode === "rotate") {
+        const dX = (this.gizmoPivot.rotation.x * 180) / Math.PI;
+        const dY = (this.gizmoPivot.rotation.y * 180) / Math.PI;
+        const dZ = (this.gizmoPivot.rotation.z * 180) / Math.PI;
+        const sY = side === -1 ? -dY : dY;
+        const sZ = side === -1 ? -dZ : dZ;
+        next.pitchDeg = Math.max(-90, Math.min(90, Math.round(base.pitchDeg + dX)));
+        next.yawDeg = Math.max(-90, Math.min(90, Math.round((base.yawDeg ?? 0) + sY)));
+        next.rollDeg = Math.max(-90, Math.min(90, Math.round((base.rollDeg ?? 0) + sZ)));
+      } else if (mode === "scale") {
+        const avg = (this.gizmoPivot.scale.x + this.gizmoPivot.scale.y + this.gizmoPivot.scale.z) / 3;
+        next.scale = Math.max(0.60, Math.min(1.50, Number((base.scale * avg).toFixed(2))));
+      }
+      this.partTransforms = applySymmetryTransform(this.partTransforms, id, next, this.symmetryEnabled);
+      this.assemblyDirty = true;
+      this.refreshInstances();
+      this.callbacks.onPartTransformChange?.(id, next, true);
+    });
+  }
+
+  private clearSelectionBoxes(): void {
+    if (this.selectionBox) {
+      this.scene.remove(this.selectionBox);
+      this.selectionBox.dispose();
+      this.selectionBox = null;
+    }
+    if (this.mirrorSelectionBox) {
+      this.scene.remove(this.mirrorSelectionBox);
+      this.mirrorSelectionBox.dispose();
+      this.mirrorSelectionBox = null;
+    }
+  }
+
+  private syncSelectionBox(): void {
+    this.clearSelectionBoxes();
+    if (
+      this.soloInspectMode ||
+      !this.selectedPartId ||
+      !this.assemblyGroup ||
+      !this.assemblyGroup.visible ||
+      this.interactMode !== "orbit"
+    ) {
+      return;
+    }
+    const target = this.assemblyGroup.children.find(
+      (c) => c.userData?.partId === this.selectedPartId
+    );
+    if (!target) return;
+    this.selectionBox = new THREE.BoxHelper(target, 0xd4623c);
+    const mat = this.selectionBox.material as THREE.LineBasicMaterial;
+    mat.transparent = true;
+    mat.opacity = 0.72;
+    this.scene.add(this.selectionBox);
+
+    if (this.symmetryEnabled) {
+      const mirrorId = mirrorPartId(this.selectedPartId);
+      if (mirrorId) {
+        const mirrorTarget = this.assemblyGroup.children.find(
+          (c) => c.userData?.partId === mirrorId
+        );
+        if (mirrorTarget) {
+          this.mirrorSelectionBox = new THREE.BoxHelper(mirrorTarget, 0xc89a7e);
+          const mirrorMat = this.mirrorSelectionBox.material as THREE.LineBasicMaterial;
+          mirrorMat.transparent = true;
+          mirrorMat.opacity = 0.42;
+          this.scene.add(this.mirrorSelectionBox);
+        }
+      }
+    }
+  }
+
+  private getLivePartAnchor(partId: string, landmarks: SnowmanLandmarks, tf: PartTransform): THREE.Vector3 {
+    const { baseId } = parsePartId(partId);
+    if (
+      this.assemblyGroup &&
+      (baseId === "earmuffs" || baseId === "goggles" || baseId === "nose" || baseId === "arms")
+    ) {
+      const target = this.assemblyGroup.children.find((c) => c.userData?.partId === partId);
+      if (target) {
+        return target.position.clone();
+      }
+    }
+    return getAccessoryAnchorPosition(partId, landmarks, tf);
+  }
+
+  private syncGizmoPivot(): void {
+    if (this.isGizmoDragging) return;
+    if (
+      this.soloInspectMode ||
+      !this.selectedPartId ||
+      !this.lastLandmarks ||
+      !this.assemblyGroup ||
+      !this.assemblyGroup.visible ||
+      this.interactMode !== "orbit" ||
+      this.gizmoMode === "pin"
+    ) {
+      this.transformControls.detach();
+      return;
+    }
+    const anchor = this.getLivePartAnchor(
+      this.selectedPartId,
+      this.lastLandmarks,
+      this.resolvePartTransform(this.selectedPartId)
+    );
+    this.gizmoPivot.position.copy(anchor);
+    this.gizmoPivot.rotation.set(0, 0, 0);
+    this.gizmoPivot.scale.set(1, 1, 1);
+    const tcMode = this.gizmoMode as TransformControlsMode;
+    this.transformControls.setMode(tcMode);
+    this.transformControls.showX = true;
+    this.transformControls.showY = true;
+    this.transformControls.showZ = true;
+    this.transformControls.attach(this.gizmoPivot);
+  }
+
+  public setRenderStyle(style: RenderViewStyle): void {
+    this.renderStyle = style;
+    const showYarn = this.bodyVisible && style !== "skeleton";
+    for (const mesh of this.instancedMeshes.values()) {
+      mesh.visible = showYarn;
+    }
+    if (this.skeletonLines) {
+      this.skeletonLines.visible = this.bodyVisible && style === "skeleton";
+    }
+    this.assemblyDirty = true;
+    this.refreshInstances();
+  }
+
+  public setInteractMode(mode: InteractMode): void {
+    this.interactMode = mode;
+    if (this.longPressTimer) {
+      window.clearTimeout(this.longPressTimer);
+      this.longPressTimer = 0;
+    }
+    this.longPressTriggered = false;
+    this.isBlushPainting = false;
+    this.lastBlushPaintPos.set(Infinity, Infinity, Infinity);
+    this.controls.enabled = mode !== "tug";
+    if (mode !== "embroidery" && mode !== "blush" && this.hoverStitchHole !== null) {
+      this.hoverStitchHole = null;
+      this.callbacks.onHoverStitchHole?.(null);
+    }
+    this.renderer.domElement.style.cursor =
+      mode === "tug" ||
+      mode === "embroidery" ||
+      mode === "blush" ||
+      (mode === "orbit" && !this.soloInspectMode && this.gizmoMode === "pin" && this.selectedPartId)
+        ? "crosshair"
+        : mode === "orbit" && this.soloInspectMode
+        ? "pointer"
+        : "grab";
+    this.syncSelectionBox();
+    this.syncGizmoPivot();
+    if (mode !== "orbit") {
+      this.stitchFocusRing.visible = false;
+    } else if (this.selectedStitch?.partId === "body") {
+      this.refreshInstances();
+    }
+    this.surfaceCraftDirty = true;
+    this.updateSurfaceCraftGroup();
+  }
+
+  public setSelection(
+    selectedRound: number,
+    activeRoundLimit: number,
+    yarnPlumpness: number,
+    growthStitchCount?: number,
+    drawstringAmount?: number,
+    stuffingAmount?: number,
+    highlightPartId?: string
+  ): void {
+    const prevSel = this.selectedRound;
+    const prevPart = this.highlightPartId;
+    this.selectedRound = selectedRound;
+    this.activeRoundLimit = activeRoundLimit;
+    this.yarnPlumpness = yarnPlumpness;
+    this.growthStitchCount = growthStitchCount;
+    if (drawstringAmount !== undefined) this.drawstringAmount = drawstringAmount;
+    if (stuffingAmount !== undefined) this.stuffingAmount = stuffingAmount;
+    if (highlightPartId !== undefined) this.highlightPartId = highlightPartId;
+    if (prevSel !== this.selectedRound || prevPart !== this.highlightPartId) {
+      this.assemblyDirty = true;
+    }
+    this.refreshInstances();
+  }
+
+  public updatePhysicsFrame(
+    positions: Float32Array<ArrayBufferLike>,
+    strain: Float32Array<ArrayBufferLike>,
+    gapRisk: Float32Array<ArrayBufferLike>,
+    activeRoundLimit: number,
+    hoodPositions?: Float32Array<ArrayBufferLike>
+  ): void {
+    this.latestPos = positions;
+    this.latestStrain = strain;
+    this.latestGapRisk = gapRisk;
+    this.activeRoundLimit = activeRoundLimit;
+    this.surfaceCraftDirty = true;
+    if (this.surfaceCraft.blushDabs.length > 0) {
+      this.blushTintDirty = true;
+    }
+    if (hoodPositions !== undefined) {
+      this.latestHoodPos = hoodPositions;
+      this.assemblyDirty = true;
+    } else if (this.latestHoodPos !== undefined) {
+      this.latestHoodPos = undefined;
+      this.assemblyDirty = true;
+    }
+    this.refreshInstances();
+  }
+
+  public fitCamera(topDownBias = false): void {
+    if (!this.graph || this.latestPos.length < 3) return;
+    const n = this.graph.nodes.length;
+    let maxR = 2.5;
+    for (let i = 0; i < n; i++) {
+      const o = i * 3;
+      const d = Math.hypot(this.latestPos[o], this.latestPos[o + 1], this.latestPos[o + 2]);
+      if (d > maxR) maxR = d;
+    }
+    const totalR = this.graph.roundRanges.length;
+    let maxRoundCount = 0;
+    for (let r = 0; r < totalR; r++) {
+      if (this.graph.roundRanges[r].count > maxRoundCount) maxRoundCount = this.graph.roundRanges[r].count;
+    }
+    const lastRoundCount = this.graph.roundRanges[totalR - 1]?.count ?? 0;
+    const isClosedDoll = this.graph.mode === "round" && totalR >= 8 && lastRoundCount <= maxRoundCount * 0.65;
+
+    const dist = Math.max(9, maxR * 2.55);
+    if (this.graph.mode === "flat") {
+      this.camera.position.set(0, 1.5, dist * 1.05);
+    } else if (topDownBias) {
+      this.camera.position.set(dist * 0.22, dist * 0.90, dist * 0.58);
+    } else if (isClosedDoll) {
+      // Flattering front-facing 3/4 portrait view for upright amigurumi dolls (frames face, hood, goggles & scarf!)
+      const hasAcc = this.compiledAccessories.length > 0;
+      this.camera.position.set(
+        dist * (hasAcc ? 0.16 : 0.28),
+        dist * (hasAcc ? 0.14 : 0.22),
+        dist * (hasAcc ? 1.08 : 0.96)
+      );
+    } else if (this.graph.drawstringRound >= 0) {
+      // Flattering upright 3/4 pouch view showing waffle grid front, cinched mouth & drawstring cords!
+      this.camera.position.set(dist * 0.42, dist * 0.36, dist * 0.92);
+    } else {
+      this.camera.position.set(dist * 0.44, dist * 0.52, dist * 0.84);
+    }
+    this.controls.target.set(0, 0, 0);
+    this.controls.update();
+  }
+
+  public capturePngDataUrl(): string {
+    this.renderer.render(this.scene, this.camera);
+    return this.renderer.domElement.toDataURL("image/png");
+  }
+
+  public dispose(): void {
+    cancelAnimationFrame(this.rafId);
+    if (this.longPressTimer) {
+      window.clearTimeout(this.longPressTimer);
+      this.longPressTimer = 0;
+    }
+    this.resizeObserver.disconnect();
+    this.controls.dispose();
+    for (const mesh of this.instancedMeshes.values()) {
+      this.scene.remove(mesh);
+      mesh.dispose();
+    }
+    this.instancedMeshes.clear();
+    if (this.skeletonLines) {
+      this.scene.remove(this.skeletonLines);
+      this.skeletonLines.geometry.dispose();
+      if (Array.isArray(this.skeletonLines.material)) {
+        for (const m of this.skeletonLines.material) m.dispose();
+      } else {
+        this.skeletonLines.material.dispose();
+      }
+      this.skeletonLines = null;
+    }
+    if (this.stuffingCoreMesh) {
+      this.scene.remove(this.stuffingCoreMesh);
+      this.stuffingCoreMesh.geometry.dispose();
+      this.stuffingCoreMesh = null;
+    }
+    this.stuffingCoreMaterial.dispose();
+    this.clearAssemblyGroup();
+    this.clearSurfaceCraftGroup();
+    this.clearSelectionBoxes();
+    this.transformControls.detach();
+    this.scene.remove(this.transformControls.getHelper());
+    this.transformControls.dispose();
+    this.scene.remove(this.gizmoPivot);
+    this.scene.remove(this.shadowDisc);
+    this.shadowDisc.geometry.dispose();
+    const shadowMat = this.shadowDisc.material as THREE.MeshBasicMaterial;
+    shadowMat.map?.dispose();
+    shadowMat.dispose();
+    this.scene.remove(this.grabRing);
+    this.grabRing.geometry.dispose();
+    (this.grabRing.material as THREE.Material).dispose();
+    this.scene.remove(this.stitchFocusRing);
+    this.stitchFocusRing.geometry.dispose();
+    (this.stitchFocusRing.material as THREE.Material).dispose();
+    this.clearDrawstringMeshes();
+    this.scene.remove(this.drawstringGroup);
+    this.drawstringMaterial.dispose();
+    this.woodMaterial.dispose();
+    this.geomLib.dispose();
+    this.textures.dispose();
+    this.yarnMaterial.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+
+  private rebuildInstancedMeshes(): void {
+    for (const mesh of this.instancedMeshes.values()) {
+      this.scene.remove(mesh);
+      mesh.dispose();
+    }
+    this.instancedMeshes.clear();
+    this.instanceToNode.clear();
+
+    if (!this.graph) return;
+
+    const buckets = new Map<StitchArchetype, number[]>();
+    for (const a of ARCHETYPES) buckets.set(a, []);
+    const nodes = this.graph.nodes;
+    for (const nd of nodes) {
+      // In waffle stitch, an `F` sitting directly atop an `FPDC` parent continues the unbroken raised vertical rib!
+      let visualArchetype = nd.archetype;
+      if (nd.code === "F" && nd.parents.length > 0 && nodes[nd.parents[0]].code === "FPDC") {
+        visualArchetype = "fpdc";
+      }
+      buckets.get(visualArchetype)!.push(nd.id);
+    }
+
+    for (const archetype of ARCHETYPES) {
+      const ids = buckets.get(archetype)!;
+      if (ids.length === 0) continue;
+      const geom = this.geomLib.getGeometry(archetype, this.yarnStyle);
+      const mesh = new THREE.InstancedMesh(geom, this.yarnMaterial, ids.length);
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      mesh.visible = this.bodyVisible && this.renderStyle !== "skeleton";
+      this.scene.add(mesh);
+      this.instancedMeshes.set(archetype, mesh);
+      this.instanceToNode.set(archetype, ids);
+    }
+  }
+
+  private rebuildSkeletonMesh(): void {
+    if (this.skeletonLines) {
+      this.scene.remove(this.skeletonLines);
+      this.skeletonLines.geometry.dispose();
+      if (Array.isArray(this.skeletonLines.material)) {
+        for (const m of this.skeletonLines.material) m.dispose();
+      } else {
+        this.skeletonLines.material.dispose();
+      }
+      this.skeletonLines = null;
+    }
+    if (!this.graph) return;
+
+    const nodes = this.graph.nodes;
+    const segPairs: Array<[number, number, number]> = [];
+    const isRound = this.graph.mode === "round";
+
+    for (let r = 0; r < this.graph.roundRanges.length; r++) {
+      const { start, count } = this.graph.roundRanges[r];
+      for (let k = 0; k < count; k++) {
+        const a = start + k;
+        const hasNext = isRound ? count > 1 : k + 1 < count;
+        if (hasNext) {
+          const b = isRound ? start + ((k + 1) % count) : a + 1;
+          segPairs.push([a, b, 0]);
+        }
+        for (const p of nodes[a].parents) {
+          segPairs.push([a, p, 1]);
+        }
+      }
+    }
+
+    const posArr = new Float32Array(segPairs.length * 6);
+    const colArr = new Float32Array(segPairs.length * 6);
+    const cCourse = new THREE.Color("#b85337");
+    const cPost = new THREE.Color("#4f6d84");
+
+    for (let i = 0; i < segPairs.length; i++) {
+      const col = segPairs[i][2] === 0 ? cCourse : cPost;
+      colArr[i * 6] = col.r; colArr[i * 6 + 1] = col.g; colArr[i * 6 + 2] = col.b;
+      colArr[i * 6 + 3] = col.r; colArr[i * 6 + 4] = col.g; colArr[i * 6 + 5] = col.b;
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(posArr, 3));
+    geom.setAttribute("color", new THREE.BufferAttribute(colArr, 3));
+    geom.userData.segPairs = segPairs;
+
+    const mat = new THREE.LineBasicMaterial({ vertexColors: true });
+    this.skeletonLines = new THREE.LineSegments(geom, mat);
+    this.skeletonLines.visible = this.bodyVisible && this.renderStyle === "skeleton";
+    this.skeletonLines.frustumCulled = false;
+    this.scene.add(this.skeletonLines);
+  }
+
+  private rebuildStuffingCoreMesh(): void {
+    if (this.stuffingCoreMesh) {
+      this.scene.remove(this.stuffingCoreMesh);
+      this.stuffingCoreMesh.geometry.dispose();
+      this.stuffingCoreMesh = null;
+    }
+    if (!this.graph || this.graph.mode !== "round") return;
+    const totalR = this.graph.roundRanges.length;
+    if (totalR < 6) return;
+
+    const ringSegs = 28;
+    const vertCount = totalR * ringSegs + 2; // + top pole cap + bottom pole cap
+    const positions = new Float32Array(vertCount * 3);
+    const indices: number[] = [];
+
+    for (let r = 0; r < totalR - 1; r++) {
+      const rowA = r * ringSegs;
+      const rowB = (r + 1) * ringSegs;
+      for (let j = 0; j < ringSegs; j++) {
+        const jn = (j + 1) % ringSegs;
+        indices.push(rowA + j, rowB + j, rowB + jn);
+        indices.push(rowA + j, rowB + jn, rowA + jn);
+      }
+    }
+    const topPoleIdx = totalR * ringSegs;
+    const botPoleIdx = topPoleIdx + 1;
+    const lastRow = (totalR - 1) * ringSegs;
+    for (let j = 0; j < ringSegs; j++) {
+      const jn = (j + 1) % ringSegs;
+      indices.push(topPoleIdx, jn, j);
+      indices.push(botPoleIdx, lastRow + j, lastRow + jn);
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geom.setIndex(indices);
+    geom.userData.ringSegs = ringSegs;
+    geom.userData.totalR = totalR;
+
+    const mesh = new THREE.Mesh(geom, this.stuffingCoreMaterial);
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    this.stuffingCoreMesh = mesh;
+    this.scene.add(mesh);
+  }
+
+  private updateStuffingCore(isClosedDoll: boolean, roundCx: Float32Array, roundCz: Float32Array): void {
+    if (!this.stuffingCoreMesh || !this.graph) return;
+    const totalR = this.graph.roundRanges.length;
+    const isPouchOrDoll = isClosedDoll || this.graph.drawstringRound >= 0;
+    const showCore =
+      this.bodyVisible &&
+      (this.renderStyle === "yarn" || this.renderStyle === "follow") &&
+      isPouchOrDoll &&
+      this.stuffingAmount > 0.14 &&
+      this.growthStitchCount === undefined &&
+      this.activeRoundLimit >= totalR;
+    this.stuffingCoreMesh.visible = showCore;
+    if (!showCore) return;
+
+    const geom = this.stuffingCoreMesh.geometry;
+    const ringSegs = geom.userData.ringSegs as number;
+    const attr = geom.getAttribute("position") as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    const pos = this.latestPos;
+
+    // Normal stuffing keeps soft white PP-cotton tucked behind plump stitches; heavy stuffing (>0.90) brings it closer
+    // so stretched stitch gaps authentically reveal white cotton peeking through (漏棉)!
+    const overStuff = Math.max(0, Math.min(1, (this.stuffingAmount - 0.90) / 0.25));
+    const inset = (0.46 - overStuff * 0.20) * Math.max(0.85, this.yarnPlumpness);
+    const cyGlobal = this.tmpCentroid.y;
+    const twoPi = Math.PI * 2;
+
+    for (let r = 0; r < totalR; r++) {
+      const rg = this.graph.roundRanges[r];
+      if (rg.count === 0) continue;
+      const rcx = roundCx[r];
+      const rcz = roundCz[r];
+      const oStart = rg.start * 3;
+      const theta0 = Math.atan2(-(pos[oStart + 2] - rcz), pos[oStart] - rcx);
+      const rowBase = r * ringSegs;
+
+      for (let j = 0; j < ringSegs; j++) {
+        // Sample by exact uniform azimuth angle so adjacent rounds connect with zero twist!
+        const theta = (j / ringSegs) * twoPi;
+        let dTheta = (theta - theta0) % twoPi;
+        if (dTheta < 0) dTheta += twoPi;
+        const u = (dTheta / twoPi) * rg.count;
+        const k0 = Math.floor(u) % rg.count;
+        const k1 = (k0 + 1) % rg.count;
+        const frac = u - Math.floor(u);
+        const o0 = (rg.start + k0) * 3;
+        const o1 = (rg.start + k1) * 3;
+        let x = pos[o0] + (pos[o1] - pos[o0]) * frac;
+        let y = pos[o0 + 1] + (pos[o1 + 1] - pos[o0 + 1]) * frac;
+        let z = pos[o0 + 2] + (pos[o1 + 2] - pos[o0 + 2]) * frac;
+
+        const dx = x - rcx;
+        const dz = z - rcz;
+        const rad = Math.hypot(dx, dz);
+        if (rad > 1e-4) {
+          const nextRad = Math.max(0.05, rad - inset);
+          const s = nextRad / rad;
+          x = rcx + dx * s;
+          z = rcz + dz * s;
+        }
+        const dy = y - cyGlobal;
+        const poleWeight = r <= 3 || r >= totalR - 4 ? 1.0 : 0.25;
+        if (Math.abs(dy) > inset * poleWeight) {
+          y -= Math.sign(dy) * inset * poleWeight;
+        }
+
+        const vo = (rowBase + j) * 3;
+        arr[vo] = x;
+        arr[vo + 1] = y;
+        arr[vo + 2] = z;
+      }
+    }
+
+    const topIdx = totalR * ringSegs * 3;
+    const botIdx = topIdx + 3;
+    let ty = 0, by = 0;
+    for (let j = 0; j < ringSegs; j++) {
+      ty += arr[j * 3 + 1];
+      by += arr[((totalR - 1) * ringSegs + j) * 3 + 1];
+    }
+    arr[topIdx] = roundCx[0];
+    arr[topIdx + 1] = ty / ringSegs;
+    arr[topIdx + 2] = roundCz[0];
+
+    arr[botIdx] = roundCx[totalR - 1];
+    arr[botIdx + 1] = by / ringSegs;
+    arr[botIdx + 2] = roundCz[totalR - 1];
+
+    attr.needsUpdate = true;
+    geom.computeVertexNormals();
+  }
+
+  private refreshInstances(): void {
+    if (!this.graph || this.latestPos.length < this.graph.nodes.length * 3) return;
+    const nodes = this.graph.nodes;
+    const pos = this.latestPos;
+    const limit = this.activeRoundLimit;
+    const maxVisibleId =
+      this.growthStitchCount !== undefined ? this.growthStitchCount : nodes.length;
+    const isRound = this.graph.mode === "round";
+    // Detect closed 3D figure vs flat disc so bottom poles of closed amigurumi NEVER flip inside-out!
+    const totalR = this.graph.roundRanges.length;
+    let maxRoundCount = 0;
+    for (let r = 0; r < totalR; r++) {
+      if (this.graph.roundRanges[r].count > maxRoundCount) maxRoundCount = this.graph.roundRanges[r].count;
+    }
+    const lastRoundCount = this.graph.roundRanges[totalR - 1]?.count ?? 0;
+    const isClosedDoll = isRound && totalR >= 8 && lastRoundCount <= maxRoundCount * 0.65;
+
+    // Precompute horizontal center per round so multi-chamber dolls (Head + Neck + Belly) orient normals cleanly outward!
+    const roundCx = new Float32Array(totalR);
+    const roundCz = new Float32Array(totalR);
+    for (let r = 0; r < totalR; r++) {
+      const rg = this.graph.roundRanges[r];
+      if (rg.count === 0) continue;
+      let sx = 0, sz = 0, c = 0;
+      for (let k = 0; k < rg.count; k++) {
+        const nid = rg.start + k;
+        if (nid >= maxVisibleId) continue;
+        sx += pos[nid * 3]; sz += pos[nid * 3 + 2]; c++;
+      }
+      if (c > 0) { roundCx[r] = sx / c; roundCz[r] = sz / c; }
+    }
+
+    this.tmpCentroid.set(0, 0, 0);
+    let activeCnt = 0;
+    let minY = Infinity;
+    let r0x = 0, r0y = 0, r0z = 0, r0Cnt = 0;
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].round >= limit || i >= maxVisibleId) continue;
+      const o = i * 3;
+      this.tmpCentroid.x += pos[o];
+      this.tmpCentroid.y += pos[o + 1];
+      this.tmpCentroid.z += pos[o + 2];
+      if (nodes[i].round === 0) {
+        r0x += pos[o];
+        r0y += pos[o + 1];
+        r0z += pos[o + 2];
+        r0Cnt++;
+      }
+      if (pos[o + 1] < minY) minY = pos[o + 1];
+      activeCnt++;
+    }
+    if (r0Cnt > 0) {
+      r0x /= r0Cnt;
+      r0y /= r0Cnt;
+      r0z /= r0Cnt;
+    }
+    if (activeCnt > 0) {
+      this.tmpCentroid.divideScalar(activeCnt);
+      this.shadowDisc.position.y = minY - 1.3;
+      this.shadowDisc.visible = true;
+    } else {
+      this.shadowDisc.visible = false;
+    }
+
+    const focusActive = this.renderStyle === "follow" || this.selectedRound >= 0;
+    const focusRound = this.selectedRound >= 0 ? this.selectedRound : limit - 1;
+    const bodyStitchSelected = this.selectedStitch?.partId === "body";
+    const selectedBodyNodeId = bodyStitchSelected ? this.selectedStitch!.nodeId : -1;
+    const plump = Math.max(0.75, this.yarnPlumpness);
+    const applyBlushTint =
+      (this.renderStyle === "yarn" || this.renderStyle === "follow") &&
+      this.surfaceCraft.blushDabs.length > 0;
+    if (applyBlushTint && (this.blushTintDirty || this.blushTintMap.length !== nodes.length * 4)) {
+      this.blushTintMap = computeBlushTintMap(this.graph, pos, this.surfaceCraft.blushDabs);
+      this.blushTintDirty = false;
+    }
+
+    for (const [archetype, mesh] of this.instancedMeshes.entries()) {
+      const nodeIds = this.instanceToNode.get(archetype)!;
+      for (let inst = 0; inst < nodeIds.length; inst++) {
+        const id = nodeIds[inst];
+        const nd: StitchNode = nodes[id];
+
+        if (nd.round >= limit || id >= maxVisibleId) {
+          this.tmpMat.makeScale(0, 0, 0);
+          mesh.setMatrixAt(inst, this.tmpMat);
+          continue;
+        }
+
+        const o = id * 3;
+        this.tmpPos.set(pos[o], pos[o + 1], pos[o + 2]);
+
+        const range = this.graph.roundRanges[nd.round];
+        const k = nd.indexInRound;
+        const prevIdx = isRound
+          ? range.start + ((k - 1 + range.count) % range.count)
+          : Math.max(range.start, id - 1);
+        const nextIdx = isRound
+          ? range.start + ((k + 1) % range.count)
+          : Math.min(range.start + range.count - 1, id + 1);
+
+        this.tmpPrev.set(pos[prevIdx * 3], pos[prevIdx * 3 + 1], pos[prevIdx * 3 + 2]);
+        this.tmpNext.set(pos[nextIdx * 3], pos[nextIdx * 3 + 1], pos[nextIdx * 3 + 2]);
+        this.tmpT.subVectors(this.tmpNext, this.tmpPrev);
+        const span = this.tmpT.length();
+        const isClosingRound = isClosedDoll && nd.round === totalR - 1 && range.count <= 8;
+        const stitchWidth = isClosingRound
+          ? Math.max(0.46, Math.min(0.68, span * 0.72))
+          : prevIdx === nextIdx
+          ? 0.92
+          : prevIdx === id || nextIdx === id
+          ? Math.max(0.62, span)
+          : Math.max(0.62, span * 0.5);
+
+        if (span > 1e-4) this.tmpT.divideScalar(span);
+        else this.tmpT.set(1, 0, 0);
+
+        if (nd.parents.length > 0) {
+          this.tmpParent.set(0, 0, 0);
+          for (const pid of nd.parents) {
+            this.tmpParent.x += pos[pid * 3];
+            this.tmpParent.y += pos[pid * 3 + 1];
+            this.tmpParent.z += pos[pid * 3 + 2];
+          }
+          this.tmpParent.divideScalar(nd.parents.length);
+          // Real crochet V/W increases sit side-by-side inside the parent stitch hole rather than crushing onto a 0mm point!
+          if (nd.siblingCount > 1) {
+            const sibShift = (nd.siblingIndex - (nd.siblingCount - 1) * 0.5) * 0.24 * stitchWidth;
+            this.tmpParent.addScaledVector(this.tmpT, sibShift);
+          }
+          this.tmpU.subVectors(this.tmpPos, this.tmpParent);
+        } else {
+          if (isRound) {
+            // Pull Magic Ring tightly closed right at the exact center of Round 1 — zero open hole!
+            this.tmpParent.set(r0x, r0y, r0z);
+            this.tmpU.subVectors(this.tmpPos, this.tmpParent);
+            if (this.tmpU.lengthSq() < 1e-4) {
+              this.tmpU.set(0, 0, 1);
+            }
+          } else {
+            this.tmpU.set(0, 0.72, 0);
+            this.tmpParent.copy(this.tmpPos).sub(this.tmpU);
+          }
+        }
+
+        const postHeight = Math.max(0.45, this.tmpU.length());
+        this.tmpU.divideScalar(postHeight);
+
+        // Consistently orient Right Side (+N) upward for flat discs & outward for closed 3D spheres
+        this.tmpN.crossVectors(this.tmpT, this.tmpU);
+        if (this.tmpN.lengthSq() < 1e-5) {
+          this.tmpN.set(0, 1, 0);
+        } else {
+          this.tmpN.normalize();
+        }
+
+        if (isRound) {
+          if (isClosedDoll) {
+            // Closed amigurumi (e.g. Snowman / Sphere): use normalized horizontal radial on side walls
+            // and global vertical pole sign on polar caps (|N.y| >= 0.72) so top/bottom poles NEVER invert!
+            const radX = this.tmpPos.x - roundCx[nd.round];
+            const radZ = this.tmpPos.z - roundCz[nd.round];
+            const radLen = Math.hypot(radX, radZ);
+            if (Math.abs(this.tmpN.y) < 0.72 && radLen > 0.22) {
+              const radDot = (this.tmpN.x * radX + this.tmpN.z * radZ) / radLen;
+              if (radDot < 0) this.tmpN.negate();
+            } else {
+              this.tmpOut.subVectors(this.tmpPos, this.tmpCentroid);
+              if (this.tmpN.dot(this.tmpOut) < 0) this.tmpN.negate();
+            }
+          } else {
+            const mostlyFlat = Math.abs(this.tmpU.y) < 0.45;
+            if (mostlyFlat) {
+              if (this.tmpN.y < 0) this.tmpN.negate();
+            } else {
+              this.tmpOut.subVectors(this.tmpPos, this.tmpCentroid);
+              if (this.tmpOut.lengthSq() > 1e-4 && this.tmpN.dot(this.tmpOut) < 0) {
+                this.tmpN.negate();
+              }
+            }
+          }
+        } else if (this.tmpN.z < 0) {
+          this.tmpN.negate();
+        }
+
+        this.tmpT.crossVectors(this.tmpU, this.tmpN).normalize();
+
+        // Match each geometry's authored physical height so circular wool cross-sections stay 1:1 round!
+        const authoredH =
+          archetype === "fpdc" || archetype === "bpdc"
+            ? 1.18
+            : archetype === "dc"
+            ? 1.92
+            : archetype === "hdc"
+            ? 1.46
+            : archetype === "tr"
+            ? 2.55
+            : archetype === "sl" || archetype === "ch"
+            ? 0.55
+            : 1.0;
+        const isExactSel = bodyStitchSelected && id === selectedBodyNodeId;
+        const isGroupSel = bodyStitchSelected && !isExactSel && this.selectedStitchGroupSet.has(id);
+        const popScale = isExactSel ? 1.14 : isGroupSel ? 1.07 : 1.0;
+        const scaleX = stitchWidth * (1.06 + (plump - 1) * 0.22) * popScale;
+        const scaleY = (postHeight / authoredH) * 1.04 * popScale;
+        const scaleZ = 0.96 * plump * popScale;
+
+        this.tmpBasis.makeBasis(
+          this.tmpT.multiplyScalar(scaleX),
+          this.tmpU.multiplyScalar(scaleY),
+          this.tmpN.multiplyScalar(scaleZ)
+        );
+        this.tmpBasis.setPosition(this.tmpParent);
+        mesh.setMatrixAt(inst, this.tmpBasis);
+
+        if (this.renderStyle === "strain") {
+          strainToColor(this.latestStrain[id] || 0, this.latestGapRisk[id] || 0, this.tmpColor);
+        } else {
+          this.tmpColor.set(nd.color);
+          if (applyBlushTint && this.blushTintMap.length >= (id + 1) * 4) {
+            const bBase = id * 4;
+            const bWeight = this.blushTintMap[bBase + 3];
+            if (bWeight > 1e-4) {
+              this.tmpBlushColor.setRGB(
+                this.blushTintMap[bBase],
+                this.blushTintMap[bBase + 1],
+                this.blushTintMap[bBase + 2]
+              );
+              this.tmpColor.lerp(this.tmpBlushColor, bWeight);
+            }
+          }
+          if (isExactSel) {
+            this.tmpColor.lerp(this.tmpStitchGold, 0.88);
+          } else if (isGroupSel) {
+            this.tmpColor.lerp(this.tmpStitchGold, 0.56);
+          } else {
+            const highlightBody = focusActive && this.highlightPartId === "body";
+            if (highlightBody) {
+              if (nd.round === focusRound) {
+                this.tmpColor.lerp(this.tmpHiTarget, 0.52);
+              } else {
+                this.tmpColor.lerp(this.tmpDimTarget, 0.34);
+              }
+            }
+          }
+        }
+        mesh.setColorAt(inst, this.tmpColor);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.boundingSphere = null;
+      mesh.boundingBox = null;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+
+    if (this.skeletonLines && this.skeletonLines.visible) {
+      const segPairs = this.skeletonLines.geometry.userData.segPairs as Array<[number, number, number]>;
+      const attr = this.skeletonLines.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const arr = attr.array as Float32Array;
+      for (let i = 0; i < segPairs.length; i++) {
+        const [a, b] = segPairs[i];
+        if (nodes[a].round >= limit || nodes[b].round >= limit || a >= maxVisibleId || b >= maxVisibleId) {
+          arr[i * 6] = arr[i * 6 + 1] = arr[i * 6 + 2] = 0;
+          arr[i * 6 + 3] = arr[i * 6 + 4] = arr[i * 6 + 5] = 0;
+        } else {
+          arr[i * 6] = pos[a * 3]; arr[i * 6 + 1] = pos[a * 3 + 1]; arr[i * 6 + 2] = pos[a * 3 + 2];
+          arr[i * 6 + 3] = pos[b * 3]; arr[i * 6 + 4] = pos[b * 3 + 1]; arr[i * 6 + 5] = pos[b * 3 + 2];
+        }
+      }
+      attr.needsUpdate = true;
+    }
+
+    if (this.grabbedNodeId >= 0 && this.grabbedNodeId < nodes.length) {
+      const o = this.grabbedNodeId * 3;
+      this.grabRing.position.set(pos[o], pos[o + 1], pos[o + 2]);
+      this.grabRing.visible = true;
+    } else {
+      this.grabRing.visible = false;
+    }
+
+    if (
+      this.bodyVisible &&
+      this.interactMode === "orbit" &&
+      bodyStitchSelected &&
+      selectedBodyNodeId >= 0 &&
+      selectedBodyNodeId < nodes.length &&
+      nodes[selectedBodyNodeId].round < limit &&
+      selectedBodyNodeId < maxVisibleId &&
+      this.renderStyle !== "skeleton"
+    ) {
+      const so = selectedBodyNodeId * 3;
+      this.stitchFocusRing.position.set(pos[so], pos[so + 1], pos[so + 2]);
+      this.stitchFocusRing.visible = true;
+    } else {
+      this.stitchFocusRing.visible = false;
+    }
+
+    this.updateStuffingCore(isClosedDoll, roundCx, roundCz);
+    this.updateAssemblyGroup();
+    this.updateSurfaceCraftGroup();
+    this.updateDrawstringCords();
+  }
+
+  private clearSurfaceCraftGroup(): void {
+    if (!this.surfaceCraftGroup) return;
+    disposeSurfaceCraftGroup(this.surfaceCraftGroup, this.yarnMaterial);
+    this.scene.remove(this.surfaceCraftGroup);
+    this.surfaceCraftGroup = null;
+  }
+
+  private updateSurfaceCraftGroup(): void {
+    const totalR = this.graph?.roundRanges.length ?? 0;
+    const hasCraftOrPreview =
+      this.surfaceCraft.embroidery.length > 0 ||
+      this.surfaceCraft.blushDabs.length > 0 ||
+      this.pendingEmbroideryPoints.length > 0 ||
+      ((this.interactMode === "embroidery" || this.interactMode === "blush") &&
+        this.hoverStitchHole !== null);
+    const shouldShow =
+      this.bodyVisible &&
+      hasCraftOrPreview &&
+      Boolean(this.graph) &&
+      this.latestPos.length >= (this.graph?.nodes.length ?? 0) * 3 &&
+      (this.renderStyle === "yarn" || this.renderStyle === "follow") &&
+      this.growthStitchCount === undefined &&
+      this.activeRoundLimit >= totalR;
+
+    if (!shouldShow) {
+      if (this.surfaceCraftGroup) this.surfaceCraftGroup.visible = false;
+      return;
+    }
+
+    if (this.surfaceCraftDirty || !this.surfaceCraftGroup) {
+      this.clearSurfaceCraftGroup();
+      const opts: SurfaceCraftBuildOptions = {};
+      if (this.interactMode === "embroidery") {
+        opts.pendingPoints = this.pendingEmbroideryPoints;
+        opts.pendingColor = this.embroideryTool.color;
+        opts.pendingSymmetric = this.embroideryTool.symmetric;
+        opts.hoverHole = this.hoverStitchHole;
+      } else if (this.interactMode === "blush" && this.hoverStitchHole) {
+        opts.brushPreview = {
+          hole: this.hoverStitchHole,
+          radius: this.blushTool.radius,
+          color: this.blushTool.color,
+          symmetric: this.blushTool.symmetric
+        };
+      }
+      this.surfaceCraftGroup = buildSurfaceCraftSceneGroup(
+        this.graph!,
+        this.latestPos,
+        this.surfaceCraft,
+        this.yarnMaterial,
+        opts
+      );
+      this.scene.add(this.surfaceCraftGroup);
+      this.surfaceCraftDirty = false;
+    } else if (this.surfaceCraftGroup) {
+      this.surfaceCraftGroup.visible = true;
+    }
+  }
+
+  private clearAssemblyGroup(): void {
+    if (!this.assemblyGroup) return;
+    const sharedMats = new Set<THREE.Material>([
+      this.yarnMaterial,
+      this.woodMaterial,
+      this.drawstringMaterial,
+      this.stuffingCoreMaterial
+    ]);
+    const sharedGeoms = new Set<THREE.BufferGeometry>();
+    for (const m of this.instancedMeshes.values()) sharedGeoms.add(m.geometry);
+    const disposedGeoms = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+
+    this.assemblyGroup.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        obj.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+        for (const mat of mats) {
+          if (!sharedMats.has(mat) && !disposedMats.has(mat)) {
+            disposedMats.add(mat);
+            mat.dispose();
+          }
+        }
+      } else if (
+        obj instanceof THREE.Mesh ||
+        obj instanceof THREE.Line ||
+        obj instanceof THREE.LineSegments
+      ) {
+        if (obj.geometry && !sharedGeoms.has(obj.geometry) && !disposedGeoms.has(obj.geometry)) {
+          disposedGeoms.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+        for (const mat of mats) {
+          if (!sharedMats.has(mat) && !disposedMats.has(mat)) {
+            disposedMats.add(mat);
+            mat.dispose();
+          }
+        }
+      }
+    });
+    this.scene.remove(this.assemblyGroup);
+    this.assemblyGroup = null;
+  }
+
+  private updateAssemblyGroup(): void {
+    const hasAnything =
+      (this.compiledAccessories.length > 0 && this.visibleAccessoryIds.size > 0) ||
+      this.showSnowmanFinishing;
+    if (!hasAnything) {
+      this.clearAssemblyGroup();
+      this.clearSelectionBoxes();
+      this.lastLandmarks = null;
+      this.transformControls.detach();
+      return;
+    }
+
+    const totalR = this.graph?.roundRanges.length ?? 0;
+    const shouldShow =
+      Boolean(this.graph) &&
+      this.growthStitchCount === undefined &&
+      this.activeRoundLimit >= totalR;
+
+    if (!shouldShow) {
+      if (this.assemblyGroup) this.assemblyGroup.visible = false;
+      if (this.selectionBox) this.selectionBox.visible = false;
+      if (this.mirrorSelectionBox) this.mirrorSelectionBox.visible = false;
+      this.transformControls.detach();
+      return;
+    }
+
+    const lm = extractSnowmanLandmarks(this.graph!, this.latestPos);
+    if (!lm) {
+      if (this.assemblyGroup) this.assemblyGroup.visible = false;
+      if (this.selectionBox) this.selectionBox.visible = false;
+      if (this.mirrorSelectionBox) this.mirrorSelectionBox.visible = false;
+      this.transformControls.detach();
+      return;
+    }
+
+    let movedEnough = !this.lastLandmarks || !this.assemblyGroup;
+    if (!movedEnough && this.lastLandmarks) {
+      const d =
+        this.lastLandmarks.headCenter.distanceTo(lm.headCenter) +
+        this.lastLandmarks.bellyCenter.distanceTo(lm.bellyCenter) +
+        Math.abs(this.lastLandmarks.headRadius - lm.headRadius) +
+        Math.abs(this.lastLandmarks.bellyRadius - lm.bellyRadius) +
+        Math.abs(this.lastLandmarks.neckY - lm.neckY);
+      if (d > 0.05) movedEnough = true;
+    }
+
+    if (this.assemblyDirty || movedEnough) {
+      this.clearAssemblyGroup();
+      const accStitchSel =
+        this.selectedStitch && this.selectedStitch.partId !== "body"
+          ? this.selectedStitch
+          : null;
+      this.assemblyGroup = buildSnowmanAssemblySceneGroup(
+        this.compiledAccessories,
+        this.visibleAccessoryIds,
+        this.showSnowmanFinishing,
+        lm,
+        this.geomLib,
+        this.yarnMaterial,
+        this.woodMaterial,
+        this.yarnStyle,
+        this.latestHoodPos,
+        accStitchSel ? accStitchSel.partId : this.highlightPartId,
+        this.selectedRound,
+        this.partTransforms,
+        false,
+        accStitchSel ? accStitchSel.nodeId : -1,
+        this.latestPos,
+        this.graph!,
+        this.renderStyle === "skeleton"
+      );
+      this.scene.add(this.assemblyGroup);
+      this.lastLandmarks = lm;
+      this.assemblyDirty = false;
+      this.syncSelectionBox();
+      this.syncGizmoPivot();
+    } else if (this.assemblyGroup) {
+      this.assemblyGroup.visible = true;
+      if (this.selectionBox) this.selectionBox.visible = true;
+      if (this.mirrorSelectionBox) this.mirrorSelectionBox.visible = true;
+    }
+  }
+
+  private clearDrawstringMeshes(): void {
+    while (this.drawstringGroup.children.length > 0) {
+      const ch = this.drawstringGroup.children[0] as THREE.Mesh;
+      this.drawstringGroup.remove(ch);
+      ch.geometry.dispose();
+    }
+  }
+
+  /**
+   * Renders the two braided 70-ch drawstring cords weaving in-and-out through
+   * the drawstring eyelet round (e.g. R13 of the Waffle Earphone Pouch) and exiting
+   * on opposite sides with natural wooden toggle beads!
+   */
+  private updateDrawstringCords(): void {
+    this.clearDrawstringMeshes();
+    this.drawstringGroup.visible = this.bodyVisible;
+    if (
+      !this.bodyVisible ||
+      !this.graph ||
+      this.graph.drawstringRound < 0 ||
+      this.graph.drawstringRound >= this.activeRoundLimit ||
+      this.renderStyle === "skeleton" ||
+      this.latestPos.length === 0
+    ) {
+      return;
+    }
+
+    const rIdx = this.graph.drawstringRound;
+    const range = this.graph.roundRanges[rIdx];
+    if (!range || range.count < 8) return;
+    if (this.growthStitchCount !== undefined && this.growthStitchCount < range.start + range.count) return;
+
+    const pos = this.latestPos;
+    const nodes = this.graph.nodes;
+
+    // Compute center & average Y of drawstring eyelet band (mid-height of R13 posts!)
+    let rcx = 0, rcy = 0, rcz = 0;
+    const ringPts: THREE.Vector3[] = [];
+    for (let k = 0; k < range.count; k++) {
+      const id = range.start + k;
+      const nd = nodes[id];
+      const o = id * 3;
+      let mx = pos[o], my = pos[o + 1], mz = pos[o + 2];
+      if (nd.parents.length > 0) {
+        const po = nd.parents[0] * 3;
+        mx = 0.5 * (mx + pos[po]);
+        my = 0.5 * (my + pos[po + 1]);
+        mz = 0.5 * (mz + pos[po + 2]);
+      }
+      rcx += mx; rcy += my; rcz += mz;
+      ringPts.push(new THREE.Vector3(mx, my, mz));
+    }
+    rcx /= range.count; rcy /= range.count; rcz /= range.count;
+
+    // Weave alternating outside/inside every 2 stitches around the eyelet band
+    const wovenPts: THREE.Vector3[] = [];
+    for (let k = 0; k < range.count; k++) {
+      const p = ringPts[k].clone();
+      const rx = p.x - rcx;
+      const rz = p.z - rcz;
+      const rLen = Math.hypot(rx, rz) + 1e-5;
+      const weaveOffset = Math.floor(k / 2) % 2 === 0 ? 0.42 : -0.26;
+      p.x += (rx / rLen) * weaveOffset;
+      p.z += (rz / rLen) * weaveOffset;
+      wovenPts.push(p);
+    }
+
+    const cordRadius = 0.24 * Math.max(0.85, this.yarnPlumpness);
+    const cordColor = this.graph.rounds[rIdx]?.color || "#faf3e3";
+    this.drawstringMaterial.color.set(cordColor);
+
+    const buildArcUvTube = (curve: THREE.CatmullRomCurve3, segs: number, rad: number, closed: boolean) => {
+      const g = new THREE.TubeGeometry(curve, segs, rad, 7, closed);
+      const uv = g.getAttribute("uv") as THREE.BufferAttribute;
+      const uScale = Math.max(1, curve.getLength() * 0.95);
+      for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * uScale);
+      uv.needsUpdate = true;
+      return g;
+    };
+
+    // Closed woven ring inside the eyelets
+    const ringCurve = new THREE.CatmullRomCurve3(wovenPts, true, "centripetal", 0.5);
+    const ringMesh = new THREE.Mesh(
+      buildArcUvTube(ringCurve, Math.min(84, range.count * 2), cordRadius, true),
+      this.drawstringMaterial
+    );
+    ringMesh.castShadow = true;
+    ringMesh.receiveShadow = true;
+    this.drawstringGroup.add(ringMesh);
+
+    // Twin left & right pull-loop cords extending gracefully outward & upward (longer when cinched tighter!)
+    const pullLen = 3.2 + this.drawstringAmount * 4.4;
+    const exitSides = [0, Math.floor(range.count / 2)];
+    for (const exitIdx of exitSides) {
+      const anchorA = wovenPts[exitIdx];
+      const anchorB = wovenPts[(exitIdx + 1) % range.count];
+      const dirX = anchorA.x - rcx;
+      const dirZ = anchorA.z - rcz;
+      const dLen = Math.hypot(dirX, dirZ) + 1e-5;
+      const ux = dirX / dLen;
+      const uz = dirZ / dLen;
+
+      const tipX = anchorA.x + ux * (pullLen * 0.82);
+      const tipY = anchorA.y + pullLen * 0.76;
+      const tipZ = anchorA.z + uz * (pullLen * 0.82);
+
+      // Double-strand loop cord exiting side & meeting at wooden bead
+      const loopCurve = new THREE.CatmullRomCurve3([
+        anchorA.clone(),
+        new THREE.Vector3(
+          anchorA.x + ux * pullLen * 0.44 - uz * 0.35,
+          anchorA.y + pullLen * 0.46,
+          anchorA.z + uz * pullLen * 0.44 + ux * 0.35
+        ),
+        new THREE.Vector3(tipX, tipY, tipZ),
+        new THREE.Vector3(
+          anchorB.x + ux * pullLen * 0.44 + uz * 0.35,
+          anchorB.y + pullLen * 0.44,
+          anchorB.z + uz * pullLen * 0.44 - ux * 0.35
+        ),
+        anchorB.clone()
+      ]);
+
+      const loopMesh = new THREE.Mesh(
+        buildArcUvTube(loopCurve, 26, cordRadius * 0.94, false),
+        this.drawstringMaterial
+      );
+      loopMesh.castShadow = true;
+      loopMesh.receiveShadow = true;
+      this.drawstringGroup.add(loopMesh);
+
+      // Natural wooden bead right near the drawstring loop tip (just like the reference photo!)
+      const bead = new THREE.Mesh(new THREE.SphereGeometry(cordRadius * 2.1, 14, 12), this.woodMaterial);
+      bead.castShadow = true;
+      bead.receiveShadow = true;
+      bead.scale.set(1.0, 0.82, 1.0);
+      bead.position.set(
+        anchorA.x + ux * (pullLen * 0.72),
+        anchorA.y + pullLen * 0.68,
+        anchorA.z + uz * (pullLen * 0.72)
+      );
+      this.drawstringGroup.add(bead);
+    }
+  }
+
+  private bindPointerEvents(): void {
+    const dom = this.renderer.domElement;
+
+    const updatePointer = (ev: MouseEvent) => {
+      const rect = dom.getBoundingClientRect();
+      this.pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    };
+
+    const pickNearestNode = (): number => {
+      if (!this.graph || this.latestPos.length === 0) return -1;
+      this.raycaster.setFromCamera(this.pointer, this.camera);
+      const ray = this.raycaster.ray;
+      const nodes = this.graph.nodes;
+      let bestId = -1;
+      let bestDist = 0.85;
+      let bestCamDist = Infinity;
+
+      const v = new THREE.Vector3();
+      for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].round >= this.activeRoundLimit) continue;
+        v.set(this.latestPos[i * 3], this.latestPos[i * 3 + 1], this.latestPos[i * 3 + 2]);
+        const dRay = ray.distanceToPoint(v);
+        if (dRay < bestDist) {
+          const dCam = v.distanceTo(this.camera.position);
+          if (dCam < bestCamDist) {
+            bestCamDist = dCam;
+            bestId = i;
+          }
+        }
+      }
+      return bestId;
+    };
+
+    const pickAccessoryPart = (): string | null => {
+      if (!this.assemblyGroup || !this.assemblyGroup.visible) return null;
+      this.raycaster.setFromCamera(this.pointer, this.camera);
+      const hits = this.raycaster.intersectObjects(this.assemblyGroup.children, true);
+      for (const h of hits) {
+        let cur: THREE.Object3D | null = h.object;
+        while (cur && cur !== this.assemblyGroup) {
+          if (typeof cur.userData?.partId === "string") {
+            return cur.userData.partId as string;
+          }
+          cur = cur.parent;
+        }
+      }
+      return null;
+    };
+
+    const holesEqual = (a: StitchHoleRef | null, b: StitchHoleRef | null): boolean => {
+      if (a === b) return true;
+      if (!a || !b) return false;
+      return a.round === b.round && a.indexInRound === b.indexInRound;
+    };
+
+    const pickFrontStitchHole = (): StitchHoleRef | null => {
+      if (!this.graph || this.latestPos.length < this.graph.nodes.length * 3) return null;
+      this.raycaster.setFromCamera(this.pointer, this.camera);
+      const bodyMeshes = Array.from(this.instancedMeshes.values()).filter((m) => m.visible);
+      const hits = this.raycaster.intersectObjects(bodyMeshes, false);
+      const nodes = this.graph.nodes;
+      if (hits.length > 0) {
+        const hp = hits[0].point;
+        let bestId = -1;
+        let bestD2 = Infinity;
+        for (let i = 0; i < nodes.length; i++) {
+          if (nodes[i].round >= this.activeRoundLimit) continue;
+          const o = i * 3;
+          const dx = this.latestPos[o] - hp.x;
+          const dy = this.latestPos[o + 1] - hp.y;
+          const dz = this.latestPos[o + 2] - hp.z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestId = i;
+          }
+        }
+        if (bestId >= 0) {
+          return { round: nodes[bestId].round, indexInRound: nodes[bestId].indexInRound };
+        }
+      }
+      const fallbackId = pickNearestNode();
+      if (fallbackId >= 0) {
+        return { round: nodes[fallbackId].round, indexInRound: nodes[fallbackId].indexInRound };
+      }
+      return null;
+    };
+
+    const snapSelectedPartToSurface = (liveDragging: boolean): boolean => {
+      if (!this.selectedPartId || !this.lastLandmarks) return false;
+      const id = this.selectedPartId;
+      const { baseId, side } = parsePartId(id);
+      this.raycaster.setFromCamera(this.pointer, this.camera);
+      const targets: THREE.Object3D[] = Array.from(this.instancedMeshes.values()).filter((m) => m.visible);
+      if ((baseId === "goggles" || baseId === "earmuffs") && this.assemblyGroup) {
+        const hoodObj = this.assemblyGroup.children.find((c) => c.userData?.partId === "hood");
+        if (hoodObj) targets.push(hoodObj);
+      }
+      const hits = this.raycaster.intersectObjects(targets, true);
+      if (hits.length === 0) return false;
+      const p = hits[0].point;
+      const lm = this.lastLandmarks;
+      const curTf = this.resolvePartTransform(id);
+      const curAnchor = this.getLivePartAnchor(id, lm, curTf);
+      const next: PartTransform = { ...curTf };
+
+      // Snap directly onto the exact clicked surface hit point relative to live mounted position (zero extra standoff gap!)
+      const dx = p.x - curAnchor.x;
+      const deltaOutward = side === -1 ? -dx : dx;
+      next.offsetX = Math.max(-2.5, Math.min(2.5, Number((curTf.offsetX + deltaOutward).toFixed(2))));
+      next.offsetY = Math.max(-3.0, Math.min(3.0, Number((curTf.offsetY + (p.y - curAnchor.y)).toFixed(2))));
+      next.offsetZ = Math.max(-3.0, Math.min(3.0, Number((curTf.offsetZ + (p.z - curAnchor.z)).toFixed(2))));
+
+      this.partTransforms = applySymmetryTransform(this.partTransforms, id, next, this.symmetryEnabled);
+      this.assemblyDirty = true;
+      this.refreshInstances();
+      this.callbacks.onPartTransformChange?.(id, next, liveDragging);
+      return true;
+    };
+
+    const updateHoverHole = (hole: StitchHoleRef | null) => {
+      if (holesEqual(hole, this.hoverStitchHole)) return;
+      this.hoverStitchHole = hole;
+      this.callbacks.onHoverStitchHole?.(hole);
+      this.surfaceCraftDirty = true;
+      this.updateSurfaceCraftGroup();
+    };
+
+    const pickAny3DPartAtPointer = (): string | null => {
+      this.raycaster.setFromCamera(this.pointer, this.camera);
+      let bestAccDist = Infinity;
+      let accPartId: string | null = null;
+      if (this.assemblyGroup && this.assemblyGroup.visible) {
+        const accHits = this.raycaster.intersectObjects(this.assemblyGroup.children, true);
+        for (const h of accHits) {
+          let cur: THREE.Object3D | null = h.object;
+          while (cur && cur !== this.assemblyGroup) {
+            if (typeof cur.userData?.partId === "string") {
+              bestAccDist = h.distance;
+              accPartId = cur.userData.partId as string;
+              break;
+            }
+            cur = cur.parent;
+          }
+          if (accPartId !== null) break;
+        }
+      }
+      let bestBodyDist = Infinity;
+      if (this.bodyVisible && this.graph && this.renderStyle !== "skeleton") {
+        const bodyMeshes = Array.from(this.instancedMeshes.values()).filter((m) => m.visible);
+        const bodyHits = this.raycaster.intersectObjects(bodyMeshes, false);
+        if (bodyHits.length > 0) {
+          bestBodyDist = bodyHits[0].distance;
+        }
+      }
+      if (accPartId !== null && bestAccDist <= bestBodyDist) return accPartId;
+      if (bestBodyDist < Infinity) return "body";
+      return null;
+    };
+
+    const cancelLongPress = () => {
+      if (this.longPressTimer) {
+        window.clearTimeout(this.longPressTimer);
+        this.longPressTimer = 0;
+      }
+    };
+
+    dom.addEventListener("contextmenu", (ev) => {
+      if (this.interactMode === "embroidery") {
+        ev.preventDefault();
+        return;
+      }
+      if (this.interactMode === "orbit") {
+        const moveDist = Math.hypot(ev.clientX - this.rightDownXY.x, ev.clientY - this.rightDownXY.y);
+        if (moveDist < 6) {
+          updatePointer(ev);
+          const hitPart = pickAny3DPartAtPointer();
+          if (hitPart) {
+            ev.preventDefault();
+            this.callbacks.onPartContextMenu?.(hitPart, ev.clientX, ev.clientY);
+          }
+        }
+      }
+    });
+
+    dom.addEventListener("pointerdown", (ev) => {
+      cancelLongPress();
+      this.longPressTriggered = false;
+      this.pointerDownXY = { x: ev.clientX, y: ev.clientY };
+      if (ev.button === 2) {
+        this.rightDownXY = { x: ev.clientX, y: ev.clientY };
+      }
+      updatePointer(ev);
+      if (this.isGizmoDragging || this.transformControls.axis !== null) return;
+
+      if (this.interactMode === "tug" || (this.interactMode === "orbit" && ev.shiftKey)) {
+        const hit = pickNearestNode();
+        if (hit >= 0) {
+          dom.setPointerCapture(ev.pointerId);
+          this.controls.enabled = false;
+          this.grabbedNodeId = hit;
+          const o = hit * 3;
+          const hitPos = new THREE.Vector3(this.latestPos[o], this.latestPos[o + 1], this.latestPos[o + 2]);
+          const camDir = new THREE.Vector3();
+          this.camera.getWorldDirection(camDir);
+          this.dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), hitPos);
+          this.callbacks.onGrabStart(hit, hitPos.x, hitPos.y, hitPos.z);
+        }
+        return;
+      }
+
+      if (this.interactMode === "blush" && ev.button === 0 && !ev.shiftKey) {
+        const hole = pickFrontStitchHole();
+        if (hole && this.graph) {
+          this.isBlushPainting = true;
+          this.controls.enabled = false;
+          dom.setPointerCapture(ev.pointerId);
+          updateHoverHole(hole);
+          const nid = getStitchNodeId(this.graph, hole);
+          if (nid >= 0) {
+            this.lastBlushPaintPos.set(
+              this.latestPos[nid * 3],
+              this.latestPos[nid * 3 + 1],
+              this.latestPos[nid * 3 + 2]
+            );
+          }
+          this.callbacks.onBlushDab?.(hole);
+        }
+        return;
+      }
+
+      if (
+        !this.soloInspectMode &&
+        this.interactMode === "orbit" &&
+        this.gizmoMode === "pin" &&
+        this.selectedPartId &&
+        ev.button === 0
+      ) {
+        const hitPart = pickAccessoryPart();
+        if (hitPart === this.selectedPartId || snapSelectedPartToSurface(true)) {
+          this.isPinDragging = true;
+          this.controls.enabled = false;
+          dom.setPointerCapture(ev.pointerId);
+          snapSelectedPartToSurface(true);
+          return;
+        }
+      }
+
+      if (this.interactMode === "orbit" && ev.button === 0 && !ev.shiftKey) {
+        const hitPart = pickAny3DPartAtPointer();
+        if (hitPart) {
+          const downX = ev.clientX;
+          const downY = ev.clientY;
+          this.longPressTimer = window.setTimeout(() => {
+            this.longPressTimer = 0;
+            if (this.isGizmoDragging || this.isPinDragging || this.grabbedNodeId >= 0) return;
+            this.longPressTriggered = true;
+            this.controls.enabled = false;
+            this.callbacks.onPartContextMenu?.(hitPart, downX, downY);
+          }, 450);
+        }
+      }
+    });
+
+    dom.addEventListener("pointermove", (ev) => {
+      if (this.longPressTimer) {
+        const moveDist = Math.hypot(ev.clientX - this.pointerDownXY.x, ev.clientY - this.pointerDownXY.y);
+        if (moveDist >= 6) {
+          cancelLongPress();
+        }
+      }
+      if (this.isPinDragging) {
+        updatePointer(ev);
+        snapSelectedPartToSurface(true);
+        return;
+      }
+      if (this.isBlushPainting) {
+        updatePointer(ev);
+        const hole = pickFrontStitchHole();
+        updateHoverHole(hole);
+        if (hole && this.graph) {
+          const nid = getStitchNodeId(this.graph, hole);
+          if (nid >= 0) {
+            this.tmpPos.set(
+              this.latestPos[nid * 3],
+              this.latestPos[nid * 3 + 1],
+              this.latestPos[nid * 3 + 2]
+            );
+            if (this.tmpPos.distanceTo(this.lastBlushPaintPos) >= 0.55) {
+              this.lastBlushPaintPos.copy(this.tmpPos);
+              this.callbacks.onBlushDab?.(hole);
+            }
+          }
+        }
+        return;
+      }
+      if (this.grabbedNodeId >= 0) {
+        updatePointer(ev);
+        this.raycaster.setFromCamera(this.pointer, this.camera);
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragIntersect)) {
+          this.callbacks.onGrabMove(this.dragIntersect.x, this.dragIntersect.y, this.dragIntersect.z);
+        }
+        return;
+      }
+      if (
+        !this.isGizmoDragging &&
+        (this.interactMode === "embroidery" || this.interactMode === "blush")
+      ) {
+        updatePointer(ev);
+        updateHoverHole(pickFrontStitchHole());
+      }
+    });
+
+    dom.addEventListener("pointerleave", () => {
+      if (!this.isBlushPainting && this.hoverStitchHole !== null) {
+        updateHoverHole(null);
+      }
+    });
+
+    const stopGrab = (ev?: PointerEvent) => {
+      cancelLongPress();
+      if (this.longPressTriggered) {
+        this.longPressTriggered = false;
+        this.controls.enabled = this.interactMode !== "tug";
+        return;
+      }
+      if (this.isBlushPainting) {
+        this.isBlushPainting = false;
+        this.lastBlushPaintPos.set(Infinity, Infinity, Infinity);
+        this.controls.enabled = this.interactMode !== "tug";
+        return;
+      }
+      if (this.isPinDragging && this.selectedPartId) {
+        this.isPinDragging = false;
+        this.controls.enabled = this.interactMode !== "tug";
+        const id = this.selectedPartId;
+        const tf = this.resolvePartTransform(id);
+        this.callbacks.onPartTransformChange?.(id, { ...tf }, false);
+        return;
+      }
+      if (this.grabbedNodeId >= 0) {
+        this.grabbedNodeId = -1;
+        this.grabRing.visible = false;
+        this.callbacks.onGrabEnd();
+        this.controls.enabled = this.interactMode !== "tug";
+        return;
+      }
+      if (ev && ev.type === "pointerup" && this.interactMode === "embroidery") {
+        const moveDist = Math.hypot(ev.clientX - this.pointerDownXY.x, ev.clientY - this.pointerDownXY.y);
+        if (moveDist < 6) {
+          if (ev.button === 0) {
+            updatePointer(ev);
+            const hole = pickFrontStitchHole();
+            updateHoverHole(hole);
+            if (hole) {
+              this.callbacks.onEmbroideryClickHole?.(hole);
+            }
+          } else if (ev.button === 2) {
+            this.callbacks.onEmbroideryFinishStroke?.();
+          }
+        }
+        return;
+      }
+      if (
+        ev &&
+        ev.type === "pointerup" &&
+        ev.button === 0 &&
+        !this.isGizmoDragging &&
+        performance.now() - this.lastGizmoDragEndMs > 120 &&
+        this.transformControls.axis === null &&
+        this.interactMode === "orbit"
+      ) {
+        const moveDist = Math.hypot(ev.clientX - this.pointerDownXY.x, ev.clientY - this.pointerDownXY.y);
+        if (moveDist < 6) {
+          updatePointer(ev);
+          this.raycaster.setFromCamera(this.pointer, this.camera);
+
+          // 1. Closest accessory hit (plus exact stitchPartId + instanceId if hit on a crocheted part mesh)
+          let bestAccDist = Infinity;
+          let accPartId: string | null = null;
+          let accStitchPartId: string | null = null;
+          let accStitchNodeId = -1;
+          if (this.assemblyGroup && this.assemblyGroup.visible) {
+            const accHits = this.raycaster.intersectObjects(this.assemblyGroup.children, true);
+            for (const h of accHits) {
+              let cur: THREE.Object3D | null = h.object;
+              let foundPartId: string | null = null;
+              while (cur && cur !== this.assemblyGroup) {
+                if (typeof cur.userData?.partId === "string") {
+                  foundPartId = cur.userData.partId as string;
+                  break;
+                }
+                cur = cur.parent;
+              }
+              if (!foundPartId) continue;
+              if (accPartId === null) {
+                bestAccDist = h.distance;
+                accPartId = foundPartId;
+              } else if (foundPartId !== accPartId || h.distance > bestAccDist + 0.65) {
+                break;
+              }
+              if (
+                accStitchPartId === null &&
+                typeof h.object.userData?.stitchPartId === "string" &&
+                typeof h.instanceId === "number" &&
+                h.instanceId >= 0
+              ) {
+                accStitchPartId = h.object.userData.stitchPartId as string;
+                accStitchNodeId = h.instanceId;
+                break;
+              }
+            }
+          }
+
+          // 2. Closest visible body stitch hit via InstancedMesh hit.instanceId
+          let bestBodyDist = Infinity;
+          let bodyNodeId = -1;
+          if (this.bodyVisible && this.graph && this.renderStyle !== "skeleton") {
+            const bodyMeshes = Array.from(this.instancedMeshes.values()).filter((m) => m.visible);
+            const bodyHits = this.raycaster.intersectObjects(bodyMeshes, false);
+            const maxVis = this.growthStitchCount ?? this.graph.nodes.length;
+            for (const h of bodyHits) {
+              if (typeof h.instanceId !== "number" || h.instanceId < 0) continue;
+              let mappedId = -1;
+              for (const [arch, mesh] of this.instancedMeshes.entries()) {
+                if (mesh === h.object) {
+                  const arr = this.instanceToNode.get(arch);
+                  if (arr && h.instanceId < arr.length) mappedId = arr[h.instanceId];
+                  break;
+                }
+              }
+              if (mappedId >= 0) {
+                const nd = this.graph.nodes[mappedId];
+                if (nd && nd.round < this.activeRoundLimit && mappedId < maxVis) {
+                  bestBodyDist = h.distance;
+                  bodyNodeId = mappedId;
+                  break;
+                }
+              }
+            }
+          }
+
+          // 3. Pick whichever valid hit is closest to the camera
+          if (this.soloInspectMode) {
+            if (accPartId !== null && bestAccDist <= bestBodyDist) {
+              if (accStitchPartId !== null && accStitchNodeId >= 0) {
+                this.setSelectedStitch({ partId: accStitchPartId, nodeId: accStitchNodeId });
+                this.callbacks.onSelectStitch?.(accStitchPartId, accStitchNodeId);
+              } else if (this.selectedStitch !== null) {
+                this.setSelectedStitch(null);
+                this.callbacks.onSelectStitch?.(null, null);
+              }
+            } else if (bodyNodeId >= 0) {
+              this.setSelectedStitch({ partId: "body", nodeId: bodyNodeId });
+              this.callbacks.onSelectStitch?.("body", bodyNodeId);
+            } else if (this.selectedStitch !== null) {
+              this.setSelectedStitch(null);
+              this.callbacks.onSelectStitch?.(null, null);
+            }
+          } else if (accPartId !== null && bestAccDist <= bestBodyDist) {
+            if (accPartId !== this.selectedPartId) {
+              this.setSelectedPart(accPartId);
+            }
+            this.callbacks.onSelectPart?.(accPartId);
+            if (accStitchPartId !== null && accStitchNodeId >= 0) {
+              this.setSelectedStitch({ partId: accStitchPartId, nodeId: accStitchNodeId });
+              this.callbacks.onSelectStitch?.(accStitchPartId, accStitchNodeId);
+            } else if (this.selectedStitch !== null) {
+              this.setSelectedStitch(null);
+              this.callbacks.onSelectStitch?.(null, null);
+            }
+          } else if (bodyNodeId >= 0) {
+            if (this.selectedPartId !== null) {
+              this.setSelectedPart(null);
+            }
+            this.callbacks.onSelectPart?.(null);
+            this.setSelectedStitch({ partId: "body", nodeId: bodyNodeId });
+            this.callbacks.onSelectStitch?.("body", bodyNodeId);
+          } else {
+            if (this.selectedPartId !== null) {
+              this.setSelectedPart(null);
+              this.callbacks.onSelectPart?.(null);
+            }
+            if (this.selectedStitch !== null) {
+              this.setSelectedStitch(null);
+              this.callbacks.onSelectStitch?.(null, null);
+            }
+          }
+        }
+      }
+    };
+    dom.addEventListener("pointerup", (ev) => stopGrab(ev));
+    dom.addEventListener("pointercancel", () => stopGrab());
+
+    dom.addEventListener("dblclick", (ev) => {
+      if (this.interactMode === "embroidery" || this.interactMode === "blush") return;
+      updatePointer(ev);
+      const hit = pickNearestNode();
+      if (hit >= 0 && this.graph) {
+        this.callbacks.onSelectRound(this.graph.nodes[hit].round);
+      }
+    });
+  }
+
+  private handleResize(): void {
+    const w = Math.max(100, this.container.clientWidth);
+    const h = Math.max(100, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+}
