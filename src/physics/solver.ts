@@ -114,6 +114,7 @@ export class YarnPhysicsSolver {
   private baseHeight = 1.0;
 
   private grabbedNode = -1;
+  private grabbedPart: "body" | "hood" = "body";
   private grabTarget = [0, 0, 0];
   private targetVolume = 0;
   private naturalWallRadius = 5.0;
@@ -153,6 +154,7 @@ export class YarnPhysicsSolver {
     this.bloHinges = [];
     this.surfaceQuads = [];
     this.grabbedNode = -1;
+    this.grabbedPart = "body";
     this.hoodCloth.clear();
 
     if (n === 0) {
@@ -223,7 +225,21 @@ export class YarnPhysicsSolver {
     this.activeRoundLimit = Math.max(1, Math.min(this.graph.roundRanges.length, Math.floor(limit)));
   }
 
-  public startGrab(nodeId: number, x: number, y: number, z: number): void {
+  public startGrab(
+    nodeId: number,
+    x: number,
+    y: number,
+    z: number,
+    partId: string = "body"
+  ): void {
+    if (partId === "hood" && this.hoodCloth.isActive()) {
+      this.grabbedPart = "hood";
+      this.grabbedNode = -1;
+      this.hoodCloth.startGrab(nodeId, x, y, z);
+      return;
+    }
+    this.grabbedPart = "body";
+    this.hoodCloth.endGrab();
     this.grabbedNode = nodeId;
     this.grabTarget[0] = x;
     this.grabTarget[1] = y;
@@ -231,6 +247,10 @@ export class YarnPhysicsSolver {
   }
 
   public moveGrab(x: number, y: number, z: number): void {
+    if (this.grabbedPart === "hood" && this.hoodCloth.isGrabbing()) {
+      this.hoodCloth.moveGrab(x, y, z);
+      return;
+    }
     this.grabTarget[0] = x;
     this.grabTarget[1] = y;
     this.grabTarget[2] = z;
@@ -238,6 +258,8 @@ export class YarnPhysicsSolver {
 
   public endGrab(): void {
     this.grabbedNode = -1;
+    this.grabbedPart = "body";
+    this.hoodCloth.endGrab();
   }
 
   public step(substeps = 2): SolverTelemetry {
@@ -1223,7 +1245,8 @@ export class YarnPhysicsSolver {
       }
 
       // 9. Exact zero-drift center-of-mass + zero-spin angular momentum pin when not dragged!
-      if (!fastInit && this.grabbedNode < 0) {
+      const isAnyGrab = this.grabbedNode >= 0 || this.hoodCloth.isGrabbing();
+      if (!fastInit && !isAnyGrab) {
         let ncx = 0, ncy = 0, ncz = 0;
         for (let i = 0; i < n; i++) {
           if (nodes[i].round >= limit) continue;
@@ -1277,7 +1300,8 @@ export class YarnPhysicsSolver {
         sumDelta += d;
       }
       const meanDelta = activeCount > 0 ? sumDelta / activeCount : 0;
-      if (!fastInit && this.grabbedNode < 0 && maxDelta < 0.032 && meanDelta < 0.006) {
+      const hoodQuiet = !this.hoodCloth.isActive() || this.hoodCloth.lastMaxDelta < 0.04;
+      if (!fastInit && !isAnyGrab && maxDelta < 0.032 && meanDelta < 0.006 && hoodQuiet) {
         const settleBlend = 0.45;
         for (let i = 0; i < n; i++) {
           if (nodes[i].round >= limit) continue;
@@ -1432,6 +1456,10 @@ export class YarnPhysicsSolver {
       if (this.gapRisk[i] > 0.25) gapRiskCount++;
     }
 
+    const hoodSettled =
+      !this.hoodCloth.isActive() ||
+      (!this.hoodCloth.isGrabbing() && this.hoodCloth.lastMaxDelta < 0.016);
+
     this.lastTelemetry = {
       activeNodes,
       peakStrain,
@@ -1439,7 +1467,9 @@ export class YarnPhysicsSolver {
       gapRiskCount,
       capsuleContacts: contacts,
       iterationMs: ms,
-      converged: this.lastMaxDelta < 0.008 || (this.lastMeanDelta < 0.0018 && this.lastMaxDelta < 0.024),
+      converged:
+        hoodSettled &&
+        (this.lastMaxDelta < 0.008 || (this.lastMeanDelta < 0.0018 && this.lastMaxDelta < 0.024)),
       shape: this.diagnoseShape()
     };
   }

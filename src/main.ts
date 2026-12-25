@@ -1001,7 +1001,7 @@ class YarnLoomStudio {
         this.fallbackSolver.setActiveRoundLimit(req.limit);
         break;
       case "grabStart":
-        this.fallbackSolver.startGrab(req.nodeId, req.x, req.y, req.z);
+        this.fallbackSolver.startGrab(req.nodeId, req.x, req.y, req.z, req.partId);
         break;
       case "grabMove":
         this.fallbackSolver.moveGrab(req.x, req.y, req.z);
@@ -1025,10 +1025,10 @@ class YarnLoomStudio {
 
   private initScene3D(): void {
     this.scene3d = new CrochetScene3D(this.refs.viewport3dHost, {
-      onGrabStart: (nodeId, x, y, z) => {
+      onGrabStart: (nodeId, x, y, z, partId) => {
         this.isGrabbing = true;
         this.settledFrames = 0;
-        this.postPhysics({ type: "grabStart", nodeId, x, y, z });
+        this.postPhysics({ type: "grabStart", nodeId, x, y, z, partId });
       },
       onGrabMove: (x, y, z) => {
         this.settledFrames = 0;

@@ -5,6 +5,15 @@ import {
   type TransformControlsMode
 } from "three/examples/jsm/controls/TransformControls.js";
 import type { PartTransform, StitchArchetype, StitchNode, TopologyGraph, YarnStyle } from "../core/types";
+import type { CollisionShell } from "../physics/collision-shell";
+import { LiveScarfTugSim, LiveTwigArmTugSim } from "../physics/live-accessory-tug";
+import {
+  renderNeckScarfFromSolution,
+  renderTwigArmFromSolution,
+  type AccessoryPhysicsRenderOptions,
+  type NeckScarfSolution,
+  type TwigArmSolution
+} from "../physics/scarf-arms-physics";
 import { createStitchGeometryLibrary, type StitchGeometryLibrary } from "./stitch-geometry";
 import {
   buildYellowHaloShellMesh,
@@ -13,6 +22,7 @@ import {
 import { buildSolidKnitClothMesh } from "./solid-knit-cloth";
 import {
   applySymmetryTransform,
+  buildAviatorHoodGroup,
   buildSnowmanAssemblySceneGroup,
   computeClampedNormalScale,
   extractSnowmanLandmarks,
@@ -40,6 +50,7 @@ import { createYarnTextures, type YarnTextureSet } from "./yarn-textures";
 export type RenderViewStyle = "yarn" | "knit-mesh" | "strain" | "skeleton" | "follow";
 export type InteractMode = "orbit" | "embroidery" | "blush" | "tug";
 export type GizmoMode = "translate" | "rotate" | "scale" | "pin";
+export type TugPartId = "body" | "hood" | "scarf" | "arms:L" | "arms:R";
 
 export interface SelectedStitchRef {
   partId: string;
@@ -48,7 +59,7 @@ export interface SelectedStitchRef {
 }
 
 export interface SceneCallbacks {
-  onGrabStart: (nodeId: number, x: number, y: number, z: number) => void;
+  onGrabStart: (nodeId: number, x: number, y: number, z: number, partId?: string) => void;
   onGrabMove: (x: number, y: number, z: number) => void;
   onGrabEnd: () => void;
   onSelectRound: (roundIndex: number) => void;
@@ -191,6 +202,10 @@ export class CrochetScene3D {
   private dragPlane = new THREE.Plane();
   private dragIntersect = new THREE.Vector3();
   private grabbedNodeId = -1;
+  private grabbedPart: TugPartId | null = null;
+  private hoodTugSettleFrames = 0;
+  private liveScarfSim: LiveScarfTugSim | null = null;
+  private liveArmSims: Partial<Record<"arms:L" | "arms:R", LiveTwigArmTugSim>> = {};
 
   private rafId = 0;
   private resizeObserver: ResizeObserver;
@@ -371,6 +386,7 @@ export class CrochetScene3D {
 
     const loop = () => {
       this.rafId = requestAnimationFrame(loop);
+      this.stepLiveAccessoryTugs();
       this.controls.update();
       if (this.grabRing.visible) {
         this.grabRing.quaternion.copy(this.camera.quaternion);
@@ -863,9 +879,18 @@ export class CrochetScene3D {
     }
     if (hoodPositions !== undefined) {
       this.latestHoodPos = hoodPositions;
-      // Hysteresis filter: only trigger full accessory/scarf rebuild when the hood actually moved
-      // meaningfully (> 0.055 units), preventing sub-millimeter solver micro-tremors from twitching the scarf!
-      if (!this.lastBuiltHoodPos || this.lastBuiltHoodPos.length !== hoodPositions.length) {
+      const liveHoodDragging = this.grabbedPart === "hood" || this.hoodTugSettleFrames > 0;
+      if (liveHoodDragging && this.updateLiveHoodInPlace()) {
+        this.lastBuiltHoodPos = new Float32Array(hoodPositions);
+        if (this.grabbedPart !== "hood" && this.hoodTugSettleFrames > 0) {
+          this.hoodTugSettleFrames--;
+          if (this.hoodTugSettleFrames === 0) {
+            this.assemblyDirty = true;
+          }
+        }
+      } else if (!this.lastBuiltHoodPos || this.lastBuiltHoodPos.length !== hoodPositions.length) {
+        // Hysteresis filter: only trigger full accessory/scarf rebuild when the hood actually moved
+        // meaningfully (> 0.055 units), preventing sub-millimeter solver micro-tremors from twitching the scarf!
         this.assemblyDirty = true;
       } else {
         let maxHoodDelta = 0;
@@ -883,6 +908,7 @@ export class CrochetScene3D {
     } else if (this.latestHoodPos !== undefined) {
       this.latestHoodPos = undefined;
       this.lastBuiltHoodPos = null;
+      this.hoodTugSettleFrames = 0;
       this.assemblyDirty = true;
     }
     this.refreshInstances();
@@ -1512,11 +1538,30 @@ export class CrochetScene3D {
       attr.needsUpdate = true;
     }
 
-    if (this.grabbedNodeId >= 0 && this.grabbedNodeId < nodes.length) {
+    if (this.grabbedPart === "body" && this.grabbedNodeId >= 0 && this.grabbedNodeId < nodes.length) {
       const o = this.grabbedNodeId * 3;
       this.grabRing.position.set(pos[o], pos[o + 1], pos[o + 2]);
       this.grabRing.visible = true;
-    } else {
+    } else if (
+      this.grabbedPart === "hood" &&
+      this.latestHoodPos &&
+      this.grabbedNodeId >= 0 &&
+      this.grabbedNodeId * 3 + 2 < this.latestHoodPos.length
+    ) {
+      const o = this.grabbedNodeId * 3;
+      this.tmpPos.set(this.latestHoodPos[o], this.latestHoodPos[o + 1], this.latestHoodPos[o + 2]);
+      const hoodInner = this.getHoodInnerGroup();
+      if (hoodInner) {
+        hoodInner.updateMatrixWorld(true);
+        hoodInner.localToWorld(this.tmpPos);
+      }
+      this.grabRing.position.copy(this.tmpPos);
+      this.grabRing.visible = true;
+    } else if (
+      this.grabbedPart !== "scarf" &&
+      this.grabbedPart !== "arms:L" &&
+      this.grabbedPart !== "arms:R"
+    ) {
       this.grabRing.visible = false;
     }
 
@@ -1675,8 +1720,7 @@ export class CrochetScene3D {
     }
   }
 
-  private clearAssemblyGroup(): void {
-    if (!this.assemblyGroup) return;
+  private disposeObjectTree(target: THREE.Object3D): void {
     const sharedMats = new Set<THREE.Material>([
       this.yarnMaterial,
       this.woodMaterial,
@@ -1688,7 +1732,7 @@ export class CrochetScene3D {
     const disposedGeoms = new Set<THREE.BufferGeometry>();
     const disposedMats = new Set<THREE.Material>();
 
-    this.assemblyGroup.traverse((obj) => {
+    target.traverse((obj) => {
       if (obj instanceof THREE.InstancedMesh) {
         obj.dispose();
         const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
@@ -1716,8 +1760,209 @@ export class CrochetScene3D {
         }
       }
     });
+  }
+
+  private clearAssemblyGroup(): void {
+    this.liveScarfSim = null;
+    this.liveArmSims = {};
+    if (!this.assemblyGroup) return;
+    this.disposeObjectTree(this.assemblyGroup);
     this.scene.remove(this.assemblyGroup);
     this.assemblyGroup = null;
+  }
+
+  private getAccessoryPhysicsRenderOpts(): AccessoryPhysicsRenderOptions {
+    const renderMode: AccessoryRenderMode =
+      this.renderStyle === "skeleton"
+        ? "skeleton"
+        : this.renderStyle === "knit-mesh"
+        ? "knit-mesh"
+        : "yarn";
+    return {
+      renderMode,
+      showYellowHalo: this.renderStyle === "skeleton" && this.showYellowHalo,
+      yarnPlumpness: this.yarnPlumpness
+    };
+  }
+
+  private getHoodInnerGroup(): THREE.Object3D | null {
+    if (!this.assemblyGroup) return null;
+    const hoodObj = this.assemblyGroup.children.find((c) => c.userData?.partId === "hood");
+    if (!hoodObj) return null;
+    if (
+      hoodObj.children.length === 1 &&
+      (Math.abs(hoodObj.rotation.x) > 1e-5 ||
+        Math.abs(hoodObj.rotation.y) > 1e-5 ||
+        Math.abs(hoodObj.rotation.z) > 1e-5 ||
+        hoodObj.position.lengthSq() > 1e-6)
+    ) {
+      return hoodObj.children[0];
+    }
+    return hoodObj;
+  }
+
+  /**
+   * 60 FPS in-place hood mesh swap while interactively tugging the aviator hood (< 0.5ms),
+   * avoiding full VoxelSDF/scarf assembly rebuilds on every pointer move!
+   */
+  private updateLiveHoodInPlace(): boolean {
+    if (
+      !this.assemblyGroup ||
+      !this.lastLandmarks ||
+      !this.latestHoodPos ||
+      !this.visibleAccessoryIds.has("hood")
+    ) {
+      return false;
+    }
+    const hoodCompiled = this.compiledAccessories.find((c) => c.part.mount === "snowman-hood");
+    if (!hoodCompiled) return false;
+    const oldHood = this.assemblyGroup.children.find((c) => c.userData?.partId === "hood");
+    if (!oldHood) return false;
+
+    const opts = this.getAccessoryPhysicsRenderOpts();
+    const profile = computeLayerThicknessProfile(this.yarnPlumpness);
+    const accStitchSel =
+      this.selectedStitch && this.selectedStitch.partId === "hood" ? this.selectedStitch : null;
+    const partHi =
+      accStitchSel !== null || this.highlightPartId === "hood" ? this.selectedRound : -1;
+    const partStitchHi = accStitchSel ? accStitchSel.nodeId : -1;
+
+    const hoodGroup = buildAviatorHoodGroup(
+      hoodCompiled,
+      this.lastLandmarks,
+      this.geomLib,
+      this.yarnMaterial,
+      this.yarnStyle,
+      this.latestHoodPos,
+      partHi,
+      partStitchHi,
+      opts.renderMode,
+      opts.showYellowHalo,
+      profile.hood
+    );
+
+    const tf = this.resolvePartTransform("hood");
+    const yawRad = ((tf.yawDeg ?? 0) * Math.PI) / 180;
+    const rollRad = ((tf.rollDeg ?? 0) * Math.PI) / 180;
+    let nextHoodObj: THREE.Object3D = hoodGroup;
+    if (yawRad !== 0 || rollRad !== 0) {
+      const hc = this.lastLandmarks.headCenter;
+      const hoodPivot = new THREE.Group();
+      hoodPivot.position.copy(hc);
+      hoodGroup.position.set(-hc.x, -hc.y, -hc.z);
+      hoodPivot.add(hoodGroup);
+      hoodPivot.rotation.set(0, yawRad, rollRad);
+      nextHoodObj = hoodPivot;
+    }
+    nextHoodObj.name = "hood";
+    nextHoodObj.userData.partId = "hood";
+    nextHoodObj.traverse((child) => {
+      child.userData.partId = "hood";
+    });
+
+    this.assemblyGroup.remove(oldHood);
+    this.disposeObjectTree(oldHood);
+    this.assemblyGroup.add(nextHoodObj);
+    return true;
+  }
+
+  /**
+   * 60 FPS stateful XPBD step & zero-leak local mesh swap for live scarf & forked twig arm tugging!
+   */
+  private stepLiveAccessoryTugs(): void {
+    if (!this.assemblyGroup || !this.assemblyGroup.visible) return;
+    const opts = this.getAccessoryPhysicsRenderOpts();
+
+    // 1. Live Knitted Neck Scarf Tug & Gravity Drape Return
+    if (this.liveScarfSim) {
+      if (this.liveScarfSim.isActive() && this.lastLandmarks) {
+        this.liveScarfSim.step(3);
+        const sol = this.liveScarfSim.toSolution();
+        const finGroup = this.assemblyGroup.children.find((c) => c.userData?.partId === "finishing");
+        if (finGroup) {
+          const oldScarf = finGroup.children.find((c) => c.name === "physics-neck-scarf");
+          const dressedShell = this.assemblyGroup.userData.dressedShell as CollisionShell | undefined;
+          const nextScarf = renderNeckScarfFromSolution(
+            sol,
+            this.lastLandmarks,
+            this.geomLib,
+            this.yarnMaterial,
+            this.yarnStyle,
+            this.resolvePartTransform("finishing"),
+            dressedShell,
+            opts
+          );
+          nextScarf.userData.partId = "finishing";
+          nextScarf.traverse((child) => {
+            child.userData.partId = "finishing";
+          });
+          if (oldScarf) {
+            finGroup.remove(oldScarf);
+            this.disposeObjectTree(oldScarf);
+          }
+          finGroup.add(nextScarf);
+        }
+        if (this.grabbedPart === "scarf") {
+          const gp = this.liveScarfSim.getGrabbedPosition();
+          if (gp) {
+            this.grabRing.position.copy(gp);
+            this.grabRing.visible = true;
+          }
+        }
+      } else {
+        this.liveScarfSim = null;
+      }
+    }
+
+    // 2. Live Left & Right Forked Twig Arm Elastic Bend & Spring-Back
+    for (const sideId of ["arms:L", "arms:R"] as const) {
+      const sim = this.liveArmSims[sideId];
+      if (!sim) continue;
+      if (sim.isActive()) {
+        sim.step(3);
+        const sol = sim.toSolution();
+        const armPivot = this.assemblyGroup.children.find((c) => c.userData?.partId === sideId);
+        if (armPivot) {
+          const shoulder =
+            (armPivot.userData.shoulder as THREE.Vector3 | undefined) ?? armPivot.position;
+          const baseColor = (armPivot.userData.baseColor as string | undefined) ?? "#5c4033";
+          const sideTf = this.resolvePartTransform(sideId);
+          const nextArm = renderTwigArmFromSolution(
+            sol,
+            baseColor,
+            { ...sideTf, pitchDeg: 0 },
+            this.geomLib,
+            this.yarnMaterial,
+            this.yarnStyle,
+            opts
+          );
+          nextArm.position.set(-shoulder.x, -shoulder.y, -shoulder.z);
+          nextArm.userData.partId = sideId;
+          nextArm.traverse((child) => {
+            child.userData.partId = sideId;
+          });
+          while (armPivot.children.length > 0) {
+            const old = armPivot.children[0];
+            armPivot.remove(old);
+            this.disposeObjectTree(old);
+          }
+          armPivot.add(nextArm);
+          armPivot.userData.solution = sol;
+
+          if (this.grabbedPart === sideId) {
+            const gp = sim.getGrabbedPosition();
+            if (gp) {
+              nextArm.updateMatrixWorld(true);
+              this.grabRing.position.copy(gp);
+              nextArm.localToWorld(this.grabRing.position);
+              this.grabRing.visible = true;
+            }
+          }
+        }
+      } else {
+        delete this.liveArmSims[sideId];
+      }
+    }
   }
 
   private updateAssemblyGroup(): void {
@@ -2156,6 +2401,245 @@ export class CrochetScene3D {
       }
     });
 
+    const getScarfWorldNodes = (): readonly THREE.Vector3[] | null => {
+      if (!this.showSnowmanFinishing || !this.assemblyGroup || !this.assemblyGroup.visible) {
+        return null;
+      }
+      if (this.liveScarfSim) return this.liveScarfSim.getNodePositions();
+      const finGroup = this.assemblyGroup.children.find((c) => c.userData?.partId === "finishing");
+      const scarfObj = finGroup?.children.find((c) => c.name === "physics-neck-scarf");
+      const sol = scarfObj?.userData?.solution as NeckScarfSolution | undefined;
+      if (!sol) return null;
+      return [...sol.collar, ...sol.tailA, ...sol.tailB];
+    };
+
+    const getArmWorldNodes = (
+      sideId: "arms:L" | "arms:R"
+    ): { inner: THREE.Object3D; pts: THREE.Vector3[] } | null => {
+      if (!this.assemblyGroup || !this.assemblyGroup.visible) return null;
+      const armPivot = this.assemblyGroup.children.find((c) => c.userData?.partId === sideId);
+      if (!armPivot || armPivot.children.length === 0) return null;
+      const inner = armPivot.children[0];
+      inner.updateMatrixWorld(true);
+      const sim = this.liveArmSims[sideId];
+      let rawPts: readonly THREE.Vector3[];
+      if (sim) {
+        rawPts = sim.getNodePositions();
+      } else {
+        const sol = armPivot.userData.solution as TwigArmSolution | undefined;
+        if (!sol) return null;
+        rawPts = [...sol.stem, ...sol.upper.slice(1), ...sol.lower.slice(1)];
+      }
+      return {
+        inner,
+        pts: rawPts.map((p) => inner.localToWorld(p.clone()))
+      };
+    };
+
+    const nearestInList = (
+      pts: readonly THREE.Vector3[],
+      targetPt: THREE.Vector3,
+      startIdx = 0
+    ): { idx: number; dist: number; pos: THREE.Vector3 } | null => {
+      let bestIdx = -1;
+      let bestD2 = Infinity;
+      for (let i = startIdx; i < pts.length; i++) {
+        const d2 = pts[i].distanceToSquared(targetPt);
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) return null;
+      return { idx: bestIdx, dist: Math.sqrt(bestD2), pos: pts[bestIdx].clone() };
+    };
+
+    const nearestBodyToPoint = (
+      targetPt: THREE.Vector3
+    ): { nodeId: number; pos: THREE.Vector3 } | null => {
+      if (!this.bodyVisible || !this.graph || this.latestPos.length < 3) return null;
+      const nodes = this.graph.nodes;
+      let bestId = -1;
+      let bestD2 = Infinity;
+      for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].round >= this.activeRoundLimit) continue;
+        const o = i * 3;
+        const dx = this.latestPos[o] - targetPt.x;
+        const dy = this.latestPos[o + 1] - targetPt.y;
+        const dz = this.latestPos[o + 2] - targetPt.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestId = i;
+        }
+      }
+      if (bestId < 0) return null;
+      const o = bestId * 3;
+      return {
+        nodeId: bestId,
+        pos: new THREE.Vector3(this.latestPos[o], this.latestPos[o + 1], this.latestPos[o + 2])
+      };
+    };
+
+    const nearestHoodToPoint = (
+      targetPt: THREE.Vector3
+    ): { nodeId: number; pos: THREE.Vector3 } | null => {
+      if (
+        !this.visibleAccessoryIds.has("hood") ||
+        !this.latestHoodPos ||
+        this.latestHoodPos.length < 3
+      ) {
+        return null;
+      }
+      const hoodInner = this.getHoodInnerGroup();
+      if (hoodInner) hoodInner.updateMatrixWorld(true);
+      const count = Math.floor(this.latestHoodPos.length / 3);
+      const v = new THREE.Vector3();
+      const bestPos = new THREE.Vector3();
+      let bestId = -1;
+      let bestD2 = Infinity;
+      for (let i = 0; i < count; i++) {
+        const o = i * 3;
+        v.set(this.latestHoodPos[o], this.latestHoodPos[o + 1], this.latestHoodPos[o + 2]);
+        if (hoodInner) hoodInner.localToWorld(v);
+        const d2 = v.distanceToSquared(targetPt);
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestId = i;
+          bestPos.copy(v);
+        }
+      }
+      if (bestId < 0) return null;
+      return { nodeId: bestId, pos: bestPos };
+    };
+
+    const pickNearestTugTarget = (): {
+      part: TugPartId;
+      nodeId: number;
+      pos: THREE.Vector3;
+    } | null => {
+      this.raycaster.setFromCamera(this.pointer, this.camera);
+
+      // Phase 1: True front-most visible surface ray hit (guarantees clicking scarf/hood/arm
+      // never pierces through to a body stitch behind it, and sewn rigid parts flex their host!).
+      let bestAccDist = Infinity;
+      let accPartId: string | null = null;
+      let accHitPt: THREE.Vector3 | null = null;
+      if (this.assemblyGroup && this.assemblyGroup.visible && this.renderStyle !== "skeleton") {
+        const accHits = this.raycaster.intersectObjects(this.assemblyGroup.children, true);
+        for (const h of accHits) {
+          let cur: THREE.Object3D | null = h.object;
+          while (cur && cur !== this.assemblyGroup) {
+            if (typeof cur.userData?.partId === "string") {
+              bestAccDist = h.distance;
+              accPartId = cur.userData.partId as string;
+              accHitPt = h.point.clone();
+              break;
+            }
+            cur = cur.parent;
+          }
+          if (accPartId !== null) break;
+        }
+      }
+
+      let bestBodyDist = Infinity;
+      let bodyHitPt: THREE.Vector3 | null = null;
+      if (this.bodyVisible && this.graph && this.renderStyle !== "skeleton") {
+        const bodyMeshes = getVisibleBodyPickTargets();
+        const bodyHits = this.raycaster.intersectObjects(bodyMeshes, false);
+        if (bodyHits.length > 0) {
+          bestBodyDist = bodyHits[0].distance;
+          bodyHitPt = bodyHits[0].point.clone();
+        }
+      }
+
+      if (accPartId !== null && accHitPt && bestAccDist <= bestBodyDist + 0.08) {
+        if (accPartId === "finishing") {
+          const scarfNodes = getScarfWorldNodes();
+          const near = scarfNodes ? nearestInList(scarfNodes, accHitPt, 0) : null;
+          if (near && near.dist < 1.35) {
+            return { part: "scarf", nodeId: near.idx, pos: near.pos };
+          }
+          // Clicking wooden belly buttons tugs the live body stitches underneath!
+          const b = nearestBodyToPoint(accHitPt);
+          if (b) return { part: "body", nodeId: b.nodeId, pos: b.pos };
+        } else if (accPartId === "arms:L" || accPartId === "arms:R") {
+          const armData = getArmWorldNodes(accPartId);
+          const near = armData ? nearestInList(armData.pts, accHitPt, 1) : null;
+          if (near) return { part: accPartId, nodeId: near.idx, pos: near.pos };
+        } else if (accPartId === "hood") {
+          const h = nearestHoodToPoint(accHitPt);
+          if (h) return { part: "hood", nodeId: h.nodeId, pos: h.pos };
+        } else if (accPartId.startsWith("earmuffs") || accPartId.startsWith("goggles")) {
+          // Pulling sewn earmuffs / goggles pulls the live hood stitches underneath (or body if hood hidden)
+          const h = nearestHoodToPoint(accHitPt);
+          if (h) return { part: "hood", nodeId: h.nodeId, pos: h.pos };
+          const b = nearestBodyToPoint(accHitPt);
+          if (b) return { part: "body", nodeId: b.nodeId, pos: b.pos };
+        } else {
+          // Carrot nose or other body-sewn accessory -> pull host body stitches elastically!
+          const b = nearestBodyToPoint(accHitPt);
+          if (b) return { part: "body", nodeId: b.nodeId, pos: b.pos };
+        }
+      } else if (bodyHitPt && bestBodyDist < Infinity) {
+        const b = nearestBodyToPoint(bodyHitPt);
+        if (b) return { part: "body", nodeId: b.nodeId, pos: b.pos };
+      }
+
+      // Phase 2: Fallback nearest live node scan across ALL parts (supports skeleton mode & yarn edges)
+      const ray = this.raycaster.ray;
+      let bestTarget: { part: TugPartId; nodeId: number; pos: THREE.Vector3 } | null = null;
+      let bestCamDist = Infinity;
+      const consider = (part: TugPartId, nodeId: number, pt: THREE.Vector3, maxRayDist: number) => {
+        const dRay = ray.distanceToPoint(pt);
+        if (dRay < maxRayDist) {
+          const dCam = pt.distanceTo(this.camera.position);
+          if (dCam < bestCamDist) {
+            bestCamDist = dCam;
+            bestTarget = { part, nodeId, pos: pt.clone() };
+          }
+        }
+      };
+
+      const scarfNodes = getScarfWorldNodes();
+      if (scarfNodes) {
+        for (let i = 0; i < scarfNodes.length; i++) {
+          consider("scarf", i, scarfNodes[i], 0.95);
+        }
+      }
+      for (const sideId of ["arms:L", "arms:R"] as const) {
+        const armData = getArmWorldNodes(sideId);
+        if (armData) {
+          for (let i = 1; i < armData.pts.length; i++) {
+            consider(sideId, i, armData.pts[i], 0.85);
+          }
+        }
+      }
+      if (this.visibleAccessoryIds.has("hood") && this.latestHoodPos && this.latestHoodPos.length >= 3) {
+        const hoodInner = this.getHoodInnerGroup();
+        if (hoodInner) hoodInner.updateMatrixWorld(true);
+        const count = Math.floor(this.latestHoodPos.length / 3);
+        const v = new THREE.Vector3();
+        for (let i = 0; i < count; i++) {
+          const o = i * 3;
+          v.set(this.latestHoodPos[o], this.latestHoodPos[o + 1], this.latestHoodPos[o + 2]);
+          if (hoodInner) hoodInner.localToWorld(v);
+          consider("hood", i, v, 0.88);
+        }
+      }
+      if (this.bodyVisible && this.graph && this.latestPos.length >= 3) {
+        const nodes = this.graph.nodes;
+        const v = new THREE.Vector3();
+        for (let i = 0; i < nodes.length; i++) {
+          if (nodes[i].round >= this.activeRoundLimit) continue;
+          const o = i * 3;
+          v.set(this.latestPos[o], this.latestPos[o + 1], this.latestPos[o + 2]);
+          consider("body", i, v, 0.85);
+        }
+      }
+      return bestTarget;
+    };
+
     dom.addEventListener("pointerdown", (ev) => {
       cancelLongPress();
       this.longPressTriggered = false;
@@ -2167,17 +2651,63 @@ export class CrochetScene3D {
       if (this.isGizmoDragging || this.transformControls.axis !== null) return;
 
       if (this.interactMode === "tug" || (this.interactMode === "orbit" && ev.shiftKey)) {
-        const hit = pickNearestNode();
-        if (hit >= 0) {
+        const target = pickNearestTugTarget();
+        if (target) {
           dom.setPointerCapture(ev.pointerId);
           this.controls.enabled = false;
-          this.grabbedNodeId = hit;
-          const o = hit * 3;
-          const hitPos = new THREE.Vector3(this.latestPos[o], this.latestPos[o + 1], this.latestPos[o + 2]);
+          this.grabbedPart = target.part;
+          this.grabbedNodeId = target.nodeId;
           const camDir = new THREE.Vector3();
           this.camera.getWorldDirection(camDir);
-          this.dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), hitPos);
-          this.callbacks.onGrabStart(hit, hitPos.x, hitPos.y, hitPos.z);
+          this.dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), target.pos);
+          this.grabRing.position.copy(target.pos);
+          this.grabRing.visible = true;
+
+          if (target.part === "body") {
+            this.callbacks.onGrabStart(target.nodeId, target.pos.x, target.pos.y, target.pos.z, "body");
+          } else if (target.part === "hood") {
+            const solverPt = target.pos.clone();
+            const hoodInner = this.getHoodInnerGroup();
+            if (hoodInner) {
+              hoodInner.updateMatrixWorld(true);
+              hoodInner.worldToLocal(solverPt);
+            }
+            this.hoodTugSettleFrames = 0;
+            this.callbacks.onGrabStart(target.nodeId, solverPt.x, solverPt.y, solverPt.z, "hood");
+          } else if (target.part === "scarf") {
+            if (!this.liveScarfSim && this.assemblyGroup) {
+              const finGroup = this.assemblyGroup.children.find((c) => c.userData?.partId === "finishing");
+              const scarfObj = finGroup?.children.find((c) => c.name === "physics-neck-scarf");
+              const sol = scarfObj?.userData?.solution as NeckScarfSolution | undefined;
+              if (sol) {
+                const finTf = this.resolvePartTransform("finishing");
+                const sc = Math.max(0.6, Math.min(1.6, finTf.scale || 1));
+                const profile = computeLayerThicknessProfile(this.yarnPlumpness);
+                const dressedShell = this.assemblyGroup.userData.dressedShell as CollisionShell | undefined;
+                this.liveScarfSim = new LiveScarfTugSim(sol, sc, Math.max(0.12, profile.scarf * 0.72) * sc, dressedShell);
+              }
+            }
+            this.liveScarfSim?.startGrab(target.nodeId, target.pos.x, target.pos.y, target.pos.z);
+          } else if (target.part === "arms:L" || target.part === "arms:R") {
+            const sideId = target.part;
+            const armPivot = this.assemblyGroup?.children.find((c) => c.userData?.partId === sideId);
+            if (!this.liveArmSims[sideId] && armPivot) {
+              const sol = armPivot.userData.solution as TwigArmSolution | undefined;
+              if (sol) {
+                const sideTf = this.resolvePartTransform(sideId);
+                const sc = Math.max(0.5, Math.min(1.8, sideTf.scale || 1));
+                const profile = computeLayerThicknessProfile(this.yarnPlumpness);
+                const dressedShell = this.assemblyGroup?.userData.dressedShell as CollisionShell | undefined;
+                this.liveArmSims[sideId] = new LiveTwigArmTugSim(sol, Math.max(0.10, profile.arm * sc), dressedShell);
+              }
+            }
+            const localPt = target.pos.clone();
+            if (armPivot && armPivot.children.length > 0) {
+              armPivot.children[0].updateMatrixWorld(true);
+              armPivot.children[0].worldToLocal(localPt);
+            }
+            this.liveArmSims[sideId]?.startGrab(target.nodeId, localPt.x, localPt.y, localPt.z);
+          }
         }
         return;
       }
@@ -2267,11 +2797,32 @@ export class CrochetScene3D {
         }
         return;
       }
-      if (this.grabbedNodeId >= 0) {
+      if (this.grabbedPart !== null && this.grabbedNodeId >= 0) {
         updatePointer(ev);
         this.raycaster.setFromCamera(this.pointer, this.camera);
         if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragIntersect)) {
-          this.callbacks.onGrabMove(this.dragIntersect.x, this.dragIntersect.y, this.dragIntersect.z);
+          if (this.grabbedPart === "body") {
+            this.callbacks.onGrabMove(this.dragIntersect.x, this.dragIntersect.y, this.dragIntersect.z);
+          } else if (this.grabbedPart === "hood") {
+            const solverPt = this.dragIntersect.clone();
+            const hoodInner = this.getHoodInnerGroup();
+            if (hoodInner) {
+              hoodInner.updateMatrixWorld(true);
+              hoodInner.worldToLocal(solverPt);
+            }
+            this.callbacks.onGrabMove(solverPt.x, solverPt.y, solverPt.z);
+          } else if (this.grabbedPart === "scarf") {
+            this.liveScarfSim?.moveGrab(this.dragIntersect.x, this.dragIntersect.y, this.dragIntersect.z);
+          } else if (this.grabbedPart === "arms:L" || this.grabbedPart === "arms:R") {
+            const sideId = this.grabbedPart;
+            const armPivot = this.assemblyGroup?.children.find((c) => c.userData?.partId === sideId);
+            const localPt = this.dragIntersect.clone();
+            if (armPivot && armPivot.children.length > 0) {
+              armPivot.children[0].updateMatrixWorld(true);
+              armPivot.children[0].worldToLocal(localPt);
+            }
+            this.liveArmSims[sideId]?.moveGrab(localPt.x, localPt.y, localPt.z);
+          }
         }
         return;
       }
@@ -2311,10 +2862,21 @@ export class CrochetScene3D {
         this.callbacks.onPartTransformChange?.(id, { ...tf }, false);
         return;
       }
-      if (this.grabbedNodeId >= 0) {
+      if (this.grabbedPart !== null || this.grabbedNodeId >= 0) {
+        const releasedPart = this.grabbedPart;
+        this.grabbedPart = null;
         this.grabbedNodeId = -1;
         this.grabRing.visible = false;
-        this.callbacks.onGrabEnd();
+        if (releasedPart === "body") {
+          this.callbacks.onGrabEnd();
+        } else if (releasedPart === "hood") {
+          this.hoodTugSettleFrames = 32;
+          this.callbacks.onGrabEnd();
+        } else if (releasedPart === "scarf") {
+          this.liveScarfSim?.endGrab();
+        } else if (releasedPart === "arms:L" || releasedPart === "arms:R") {
+          this.liveArmSims[releasedPart]?.endGrab();
+        }
         this.controls.enabled = this.interactMode !== "tug";
         return;
       }

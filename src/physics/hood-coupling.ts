@@ -35,10 +35,14 @@ export class CoupledOpenHoodCloth {
   public firstPartialRound = 0;
 
   private edges: HoodEdge[] = [];
+  private nodeNeighbors: number[][] = [];
   private repelPairs: Int32Array = new Int32Array(0);
   private nearestHeadNode = new Int32Array(0);
   private headNodeIds: number[] = [];
   private headNeighbors: number[][] = [];
+  private grabbedNode = -1;
+  private grabTarget: [number, number, number] = [0, 0, 0];
+  public lastMaxDelta = 0;
   private transform: PartTransform = { offsetX: 0, offsetY: 0, offsetZ: 0, pitchDeg: 0, scale: 1, openDeg: 0 };
   public lastMetrics: HoodCouplingMetrics = {
     active: false,
@@ -53,15 +57,40 @@ export class CoupledOpenHoodCloth {
     this.pos = new Float32Array(0);
     this.prevPos = new Float32Array(0);
     this.edges = [];
+    this.nodeNeighbors = [];
     this.repelPairs = new Int32Array(0);
     this.nearestHeadNode = new Int32Array(0);
     this.headNodeIds = [];
     this.headNeighbors = [];
+    this.grabbedNode = -1;
+    this.lastMaxDelta = 0;
     this.lastMetrics.active = false;
   }
 
   public isActive(): boolean {
     return this.graph !== null && this.pos.length > 0 && this.headNodeIds.length > 0;
+  }
+
+  public startGrab(nodeId: number, x: number, y: number, z: number): void {
+    if (!this.graph || nodeId < 0 || nodeId >= this.graph.nodes.length) return;
+    this.grabbedNode = nodeId;
+    this.grabTarget[0] = x;
+    this.grabTarget[1] = y;
+    this.grabTarget[2] = z;
+  }
+
+  public moveGrab(x: number, y: number, z: number): void {
+    this.grabTarget[0] = x;
+    this.grabTarget[1] = y;
+    this.grabTarget[2] = z;
+  }
+
+  public endGrab(): void {
+    this.grabbedNode = -1;
+  }
+
+  public isGrabbing(): boolean {
+    return this.grabbedNode >= 0;
   }
 
   /**
@@ -91,7 +120,10 @@ export class CoupledOpenHoodCloth {
     this.nearestHeadNode = new Int32Array(n);
     this.nearestHeadNode.fill(-1);
     this.edges = [];
+    this.nodeNeighbors = [];
     this.repelPairs = new Int32Array(0);
+    this.grabbedNode = -1;
+    this.lastMaxDelta = 0;
 
     // Locate pinched neck round on body so we only couple against head rounds (R0..neckRound)
     const bodyR = bodyGraph.roundRanges.length;
@@ -323,6 +355,8 @@ export class CoupledOpenHoodCloth {
         });
       }
     }
+
+    this.nodeNeighbors = connected.map((s) => Array.from(s));
 
     // Precompute non-adjacent short-range repulsion pairs within same/adjacent rounds (plus 2-round crown guard)
     const repelList: number[] = [];
@@ -570,6 +604,27 @@ export class CoupledOpenHoodCloth {
       pos[o] += vx; pos[o + 1] += vy; pos[o + 2] += vz;
     }
 
+    // 1b. Live interactive hood tug (`揪线拉扯`): pinch grabbed stitch & lift immediate yarn fold!
+    const hasGrab = !fastInit && this.grabbedNode >= 0 && this.grabbedNode < n;
+    if (hasGrab) {
+      const go = this.grabbedNode * 3;
+      const gdx = this.grabTarget[0] - pos[go];
+      const gdy = this.grabTarget[1] - pos[go + 1];
+      const gdz = this.grabTarget[2] - pos[go + 2];
+      pos[go] += gdx * 0.72;
+      pos[go + 1] += gdy * 0.72;
+      pos[go + 2] += gdz * 0.72;
+      const nbrs = this.nodeNeighbors[this.grabbedNode];
+      if (nbrs) {
+        for (let j = 0; j < nbrs.length; j++) {
+          const no = nbrs[j] * 3;
+          pos[no] += gdx * 0.22;
+          pos[no + 1] += gdy * 0.22;
+          pos[no + 2] += gdz * 0.22;
+        }
+      }
+    }
+
     const sc = Math.max(0.7, Math.min(1.4, this.transform.scale || 1));
     const openFactor = Math.max(0.72, Math.min(1.22, 1 - (this.transform.openDeg ?? 0) * 0.010));
     // Closed crown rings (R1..R5) use taut `0.96 * sc` course gauge + balanced `0.92` crown post gauge
@@ -684,7 +739,7 @@ export class CoupledOpenHoodCloth {
     const hoodGraph = this.graph;
     const r0Rg = hoodGraph.roundRanges[0];
     const r1Rg = hoodGraph.roundRanges[1];
-    if (r0Rg && r0Rg.count > 0) {
+    if (!hasGrab && r0Rg && r0Rg.count > 0) {
       let c0x = 0, c0y = 0, c0z = 0;
       for (let k = 0; k < r0Rg.count; k++) {
         const o = (r0Rg.start + k) * 3;
@@ -749,6 +804,9 @@ export class CoupledOpenHoodCloth {
     let minClear = Infinity;
     let sumSqueeze = 0;
     const headN = bodyGraph.nodes.length;
+    const grabX = hasGrab ? pos[this.grabbedNode * 3] : 0;
+    const grabY = hasGrab ? pos[this.grabbedNode * 3 + 1] : 0;
+    const grabZ = hasGrab ? pos[this.grabbedNode * 3 + 2] : 0;
 
     for (let i = 0; i < n; i++) {
       const o = i * 3;
@@ -837,16 +895,38 @@ export class CoupledOpenHoodCloth {
       } else {
         // OPEN-HOOD CONFORMING DRAPE (v2): zero floating air-gap deadzone — soft knitted hood
         // hugs smoothly down onto the curved stuffed head contour instead of hovering like a helmet!
+        // While interactively tugging the hood, relax inward hug within radius 2.8 around the pinch
+        // so the brim/crown lifts cleanly off the head and snaps back snugly upon release!
         if (gap > 0.015) {
-          const hug = (gap - 0.01) * (fastInit ? 0.42 : 0.26);
-          pos[o] -= nx * hug;
-          pos[o + 1] -= ny * hug;
-          pos[o + 2] -= nz * hug;
+          let hugScale = 1.0;
+          if (hasGrab) {
+            const dGrab = Math.hypot(hx - grabX, hy - grabY, hz - grabZ);
+            if (dGrab < 2.8) {
+              hugScale = Math.max(0, (dGrab - 2.2) / 1.4);
+            }
+          }
+          if (hugScale > 1e-4) {
+            const hug = (gap - 0.01) * (fastInit ? 0.42 : 0.26) * hugScale;
+            pos[o] -= nx * hug;
+            pos[o + 1] -= ny * hug;
+            pos[o + 2] -= nz * hug;
+          }
         }
         sumClear += actualDist;
         if (actualDist < minClear) minClear = actualDist;
       }
     }
+
+    let hoodMaxD = 0;
+    for (let i = 0; i < n; i++) {
+      const o = i * 3;
+      const d =
+        Math.abs(pos[o] - prev[o]) +
+        Math.abs(pos[o + 1] - prev[o + 1]) +
+        Math.abs(pos[o + 2] - prev[o + 2]);
+      if (d > hoodMaxD) hoodMaxD = d;
+    }
+    this.lastMaxDelta = hoodMaxD;
 
     // Measure live hood stretch for diagnostics/tests
     let sumEps = 0, cEdges = 0;

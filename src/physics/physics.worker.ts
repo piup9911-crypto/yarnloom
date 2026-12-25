@@ -13,7 +13,7 @@ export type WorkerRequest =
   | { type: "hoodOverlay"; hoodGraph: TopologyGraph | null; hoodTransform?: PartTransform }
   | { type: "params"; params: Partial<PhysicsParams> }
   | { type: "roundLimit"; limit: number }
-  | { type: "grabStart"; nodeId: number; x: number; y: number; z: number }
+  | { type: "grabStart"; nodeId: number; x: number; y: number; z: number; partId?: string }
   | { type: "grabMove"; x: number; y: number; z: number }
   | { type: "grabEnd" }
   | { type: "step"; substeps?: number };
@@ -71,7 +71,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       emitFrame();
       break;
     case "grabStart":
-      solver.startGrab(req.nodeId, req.x, req.y, req.z);
+      solver.startGrab(req.nodeId, req.x, req.y, req.z, req.partId);
       break;
     case "grabMove":
       solver.moveGrab(req.x, req.y, req.z);

@@ -405,7 +405,7 @@ function applyStitchHighlightColor(
  * cleanly over the snowman head as a sleek, tailored crocheted helmet framing a neat circular white face
  * (with a smooth tidy knit border around the face opening — zero bumpy wig bangs!).
  */
-function buildAviatorHoodGroup(
+export function buildAviatorHoodGroup(
   compiled: CompiledAccessoryPart,
   landmarks: SnowmanLandmarks,
   geomLib: StitchGeometryLibrary,
@@ -1790,6 +1790,8 @@ export function buildSnowmanAssemblySceneGroup(
       dressedShell = bodyShell;
     }
   }
+  root.userData.bodyShell = bodyShell;
+  root.userData.dressedShell = dressedShell;
 
   for (const cp of compiledParts) {
     const isBilateral = isBilateralAccessory(cp.part.id);
@@ -2193,6 +2195,9 @@ export function buildSnowmanAssemblySceneGroup(
           armPivot.add(armGroup);
           armPivot.rotation.set(pitchRad, side * yawRad, side * rollRad);
           armPivot.userData.solution = armGroup.userData.solution;
+          armPivot.userData.shoulder = shoulder.clone();
+          armPivot.userData.baseColor = cp.part.baseColor;
+          armPivot.userData.side = side;
           tagPartTree(armPivot, sideId);
           root.add(armPivot);
         }

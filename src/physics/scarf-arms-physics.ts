@@ -691,22 +691,19 @@ export function solveTwigArmPhysics(
 }
 
 /**
- * Renders the XPBD-solved forked twig arm using real crocheted `ch` + `sl` braided stitch
- * instances from `StitchGeometryLibrary` (plus a recessed slender inner yarn core so there
- * are zero micro-gaps between stitches or at the 3-prong fork junctions).
+ * Renders a pre-solved forked twig arm (`TwigArmSolution`) into crocheted `ch` + `sl` stitch
+ * instances (used both by initial static assembly AND 60 FPS live `LiveTwigArmTugSim` updates!).
  */
-export function buildPhysicsTwigArmGroup(
-  side: -1 | 1,
+export function renderTwigArmFromSolution(
+  solution: TwigArmSolution,
   baseColor: string,
-  landmarks: SnowmanLandmarks,
   tf: PartTransform,
   geomLib: StitchGeometryLibrary,
   yarnMaterial: THREE.MeshPhysicalMaterial,
   yarnStyle: YarnStyle,
-  bodyShell?: CollisionShell,
-  dressedShell?: CollisionShell,
   skeletonModeOrOptions: boolean | AccessoryPhysicsRenderOptions = false
 ): THREE.Group {
+  const side = solution.side;
   const group = new THREE.Group();
   group.name = side < 0 ? "twig-arm-left" : "twig-arm-right";
 
@@ -715,7 +712,6 @@ export function buildPhysicsTwigArmGroup(
   const profile = computeLayerThicknessProfile(yarnPlumpness);
   const armSlab = profile.arm * sc;
 
-  const solution = solveTwigArmPhysics(side, landmarks, tf, 0.62, bodyShell, dressedShell, yarnPlumpness);
   group.userData.solution = solution;
   group.userData.slabRadius = armSlab;
 
@@ -901,6 +897,34 @@ export function buildPhysicsTwigArmGroup(
   addRecessedCore(solution.lower, 0.068 * sc, 6);
 
   return group;
+}
+
+/**
+ * Solves and renders an XPBD forked twig arm using real crocheted `ch` + `sl` braided stitches.
+ */
+export function buildPhysicsTwigArmGroup(
+  side: -1 | 1,
+  baseColor: string,
+  landmarks: SnowmanLandmarks,
+  tf: PartTransform,
+  geomLib: StitchGeometryLibrary,
+  yarnMaterial: THREE.MeshPhysicalMaterial,
+  yarnStyle: YarnStyle,
+  bodyShell?: CollisionShell,
+  dressedShell?: CollisionShell,
+  skeletonModeOrOptions: boolean | AccessoryPhysicsRenderOptions = false
+): THREE.Group {
+  const { yarnPlumpness } = resolvePhysicsRenderOpts(skeletonModeOrOptions);
+  const solution = solveTwigArmPhysics(side, landmarks, tf, 0.62, bodyShell, dressedShell, yarnPlumpness);
+  return renderTwigArmFromSolution(
+    solution,
+    baseColor,
+    tf,
+    geomLib,
+    yarnMaterial,
+    yarnStyle,
+    skeletonModeOrOptions
+  );
 }
 
 const HOOD_ENVELOPE_BINS = 24;
@@ -1595,17 +1619,16 @@ export function solveNeckScarfPhysics(
 }
 
 /**
- * Renders the XPBD-solved knitted neck scarf (2-row ribbed collar + crocheted knot wrap +
- * two gravity-draped 2-column striped knit tails + crocheted chain tassel fringes at both tips)
- * using 100% genuine crocheted stitch instances (`sc` & `ch`) — zero smooth fake tubes!
+ * Renders a pre-solved knitted neck scarf (`NeckScarfSolution`) into crocheted `sc` & `ch`
+ * stitch instances (used both by initial assembly AND 60 FPS live `LiveScarfTugSim` updates!).
  */
-export function buildPhysicsNeckScarfGroup(
+export function renderNeckScarfFromSolution(
+  solution: NeckScarfSolution,
   landmarks: SnowmanLandmarks,
   geomLib: StitchGeometryLibrary,
   yarnMaterial: THREE.MeshPhysicalMaterial,
   yarnStyle: YarnStyle,
   tf?: PartTransform,
-  liveHoodPos?: Float32Array<ArrayBufferLike>,
   dressedShell?: CollisionShell,
   skeletonModeOrOptions: boolean | AccessoryPhysicsRenderOptions = false
 ): THREE.Group {
@@ -1617,7 +1640,6 @@ export function buildPhysicsNeckScarfGroup(
   const profile = computeLayerThicknessProfile(yarnPlumpness);
   const scarfSlab = profile.scarf * sc;
 
-  const solution = solveNeckScarfPhysics(landmarks, tf, liveHoodPos, dressedShell, yarnPlumpness);
   group.userData.solution = solution;
   group.userData.slabRadius = scarfSlab;
 
@@ -1989,4 +2011,31 @@ export function buildPhysicsNeckScarfGroup(
   group.add(chMesh);
 
   return group;
+}
+
+/**
+ * Solves and renders the XPBD knitted neck scarf (collar + knot + two gravity-draped tails + tassels).
+ */
+export function buildPhysicsNeckScarfGroup(
+  landmarks: SnowmanLandmarks,
+  geomLib: StitchGeometryLibrary,
+  yarnMaterial: THREE.MeshPhysicalMaterial,
+  yarnStyle: YarnStyle,
+  tf?: PartTransform,
+  liveHoodPos?: Float32Array<ArrayBufferLike>,
+  dressedShell?: CollisionShell,
+  skeletonModeOrOptions: boolean | AccessoryPhysicsRenderOptions = false
+): THREE.Group {
+  const { yarnPlumpness } = resolvePhysicsRenderOpts(skeletonModeOrOptions);
+  const solution = solveNeckScarfPhysics(landmarks, tf, liveHoodPos, dressedShell, yarnPlumpness);
+  return renderNeckScarfFromSolution(
+    solution,
+    landmarks,
+    geomLib,
+    yarnMaterial,
+    yarnStyle,
+    tf,
+    dressedShell,
+    skeletonModeOrOptions
+  );
 }
