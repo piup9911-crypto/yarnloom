@@ -537,13 +537,14 @@ export function createDefaultBunnyCraft(
     }
   }
 
-  const eyeTopR = Math.max(headStartR + 2, eqR - 1);
+  // Lower-mid baby-cute face proportions (large forehead & tall ears above crisp eyes + little × mouth!)
+  const eyeTopR = Math.min(totalR - 4, Math.max(headStartR + 3, eqR));
   const eyeBotR = Math.min(totalR - 3, eyeTopR + 1);
-  const mouthTopR = Math.min(totalR - 3, eyeBotR + 1);
+  const mouthTopR = Math.min(totalR - 3, eyeTopR + 1);
   const mouthBotR = Math.min(totalR - 2, mouthTopR + 1);
 
   // Eyes spaced ~7 stitches apart (~+/-0.52 rad on 42-st head)
-  const eyeTopIdx = pickStitchAtFrontAzimuth(graph, positions, eyeTopR, 0.52);
+  const eyeTopIdx = pickStitchAtFrontAzimuth(graph, positions, eyeTopR, 0.50);
   const eyeTopHole: StitchHoleRef = { round: eyeTopR, indexInRound: eyeTopIdx };
   const eyeAngle = Math.max(0.36, getStitchFrontAzimuth(graph, positions, eyeTopHole));
   const eyeBotHole: StitchHoleRef = {
@@ -552,7 +553,7 @@ export function createDefaultBunnyCraft(
   };
 
   // Classic crisp little cross-stitch bunny mouth (`×`) right on front centerline
-  const mAngle = 0.14;
+  const mAngle = 0.13;
   const mouthTL: StitchHoleRef = {
     round: mouthTopR,
     indexInRound: pickStitchAtFrontAzimuth(graph, positions, mouthTopR, -mAngle)
@@ -605,8 +606,8 @@ export function createDefaultBunnyCraft(
         id: "bunny-default-blush",
         anchor: blushHole,
         color: BLUSH_COLORS[0].hex,
-        radius: 1.55,
-        opacity: 0.44,
+        radius: 1.35,
+        opacity: 0.24,
         symmetric: true
       }
     ]

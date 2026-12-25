@@ -206,12 +206,10 @@ export const PATTERN_PRESETS: PatternPreset[] = [
       "R11: 6(5X, V)",
       "R12-R16: 42X",
       "R17: 6(5X, A)",
-      "R18: 6(2X, A, 2X)",
-      "R19: 6(3X, A)",
-      "R20: 6(X, A, X)",
+      "R18: 18A",
       "塞棉",
-      "R21: 6(X, A)",
-      "R22: 6A"
+      "R19: 6(X, A)",
+      "R20: 6A"
     ].join("\n")
   },
   {

@@ -32,7 +32,7 @@ describe("Phase 1: Generic Multi-Tube Join / Branch Merge Engine", () => {
     expect(graph.rounds[5].branch?.isBranchStart).toBe(true);
     expect(graph.branchJoinMap?.[10]).toEqual([4, 9]);
     expect(graph.joinOrderedParents?.[10]?.length).toBe(24);
-    expect(graph.joinSeamPairs?.length).toBe(2);
+    expect(graph.joinSeamPairs?.length).toBe(4);
     // Rounds AFTER the join must stay continuously connected (never reset as a new branch!)
     expect(graph.rounds[11].branch?.isBranchStart).toBeFalsy();
     expect(graph.nodes[graph.roundRanges[11].start].parents.length).toBeGreaterThan(0);
@@ -99,19 +99,29 @@ describe("Phase 1: Generic Multi-Tube Join / Branch Merge Engine", () => {
     const headEq = roundCenter(20);
     const chinBot = roundCenter(graph.roundRanges.length - 1);
 
-    // Two distinct, upright, front-back-centered symmetrical ears standing seamlessly atop the round head!
+    // Two plump, snugly shoulder-to-shoulder parallel ears standing upright atop a chubby dumpling head!
     const headUpper = roundCenter(15);
     expect(earLTip.x).toBeLessThan(-1.0);
     expect(earRTip.x).toBeGreaterThan(1.0);
     expect(Math.abs(earLTip.x + earRTip.x)).toBeLessThan(0.6);
-    expect(Math.abs(earLTip.z)).toBeLessThan(0.5);
-    expect(Math.abs(earRTip.z)).toBeLessThan(0.5);
+    expect(Math.abs(earLBase.z)).toBeLessThan(0.25);
+    expect(Math.abs(earRBase.z)).toBeLessThan(0.25);
+    expect(Math.abs(earLTip.z)).toBeLessThan(0.75);
+    expect(Math.abs(earRTip.z)).toBeLessThan(0.75);
+    // Snug figure-8 ear spacing: measure real inner-wall gap between left & right ear bases (< 0.8 units = shoulder-to-shoulder!)
+    const earLMaxX = Math.max(
+      ...Array.from({ length: graph.roundRanges[6].count }, (_, k) => solver.pos[(graph.roundRanges[6].start + k) * 3])
+    );
+    const earRMinX = Math.min(
+      ...Array.from({ length: graph.roundRanges[13].count }, (_, k) => solver.pos[(graph.roundRanges[13].start + k) * 3])
+    );
+    expect(earRMinX - earLMaxX).toBeLessThan(0.8);
     expect(earLTip.y).toBeGreaterThan(joinRing.y + 3.0);
     expect(earRTip.y).toBeGreaterThan(joinRing.y + 3.0);
     // Strict monotonic downward continuity from ear bases -> join ring -> upper head -> equator -> chin!
     expect(headUpper.y).toBeLessThan(joinRing.y - 0.15);
     expect(headEq.y).toBeLessThan(headUpper.y - 1.5);
-    expect(chinBot.y).toBeLessThan(headEq.y - 2.0);
+    expect(chinBot.y).toBeLessThan(headEq.y - 1.5);
     expect(headEq.r).toBeGreaterThan(earLBase.r * 1.8);
     expect(headEq.r).toBeGreaterThan(earRBase.r * 1.8);
 

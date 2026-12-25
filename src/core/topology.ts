@@ -76,9 +76,16 @@ export function buildTopology(parsed: ParseResult): TopologyGraph {
           const mL = srcL.length;
           const mR = srcR.length;
           const halfR = Math.floor(mR / 2);
-          // Front-to-front & back-to-back X-mirror-symmetric seam stitches (ZERO shear twist between ears/legs!)
-          joinSeamPairs.push([srcL[0], srcR[(halfR - 1 + mR) % mR]]);
-          joinSeamPairs.push([srcL[mL - 1], srcR[halfR]]);
+          // Front-to-front, back-to-back & cross-locked X-mirror-symmetric seam stitches
+          // keeping the two 12X tubes hugging tightly in a true figure-8 (∞) waist with ZERO gap or twist!
+          const lBack = srcL[0];
+          const lFront = srcL[mL - 1];
+          const rBack = srcR[(halfR - 1 + mR) % mR];
+          const rFront = srcR[halfR];
+          joinSeamPairs.push([lBack, rBack]);
+          joinSeamPairs.push([lFront, rFront]);
+          joinSeamPairs.push([lBack, rFront]);
+          joinSeamPairs.push([lFront, rBack]);
         }
       } else {
         for (let b = 0; b < seamNodePerBranch.length; b++) {

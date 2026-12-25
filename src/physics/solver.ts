@@ -353,7 +353,8 @@ export class YarnPhysicsSolver {
           const bId = graph.rounds[srcRounds[b]]?.branch?.branchId;
           if (!bId) continue;
           if (B === 2) {
-            const sepHalf = maxRimR * 1.06;
+            // Snug tangent figure-8 spacing so twin 12X tubes sit shoulder-to-shoulder with ZERO wide air trench!
+            const sepHalf = maxRimR * 0.96;
             branchAxes.set(bId, { cx: b === 0 ? -sepHalf : sepHalf, cz: 0 });
           } else {
             const ringR = (maxRimR / Math.max(0.35, Math.sin(Math.PI / B))) * 1.06;
@@ -440,10 +441,10 @@ export class YarnPhysicsSolver {
         curY = joinY + dirY * stepLen * 0.90;
         curR = Math.max(targetR, 0.5 * (maxAbsX + maxAbsZ));
 
-        // Seed each merged stitch as a smooth 0-twist, X-mirror-symmetric blend between its parent
-        // and the outer peanut/elliptical hull (`(k + 0.5)` straddles front/back centerlines cleanly!)
-        const ellRx = Math.max(targetR, maxAbsX * 1.02);
-        const ellRz = Math.max(targetR * 0.88, maxAbsZ * 1.15);
+        // Seed each merged stitch faithfully hugging the true figure-8 (∞) twin-tube perimeter
+        // (85% parent-locked + 15% smooth outer envelope -> NEVER rips the two 12X ears apart into a huge circle!)
+        const ellRx = Math.max(targetR * 0.94, maxAbsX * 1.01);
+        const ellRz = Math.max(maxAbsZ * 1.04, targetR * 0.62);
         for (let k = 0; k < count; k++) {
           const id = start + k;
           const nd = graph.nodes[id];
@@ -460,8 +461,8 @@ export class YarnPhysicsSolver {
             px /= nd.parents.length;
             pz /= nd.parents.length;
           }
-          const x = px * 0.58 + ex * 0.42;
-          const z = pz * 0.58 + ez * 0.42;
+          const x = px * 0.84 + ex * 0.16;
+          const z = pz * 0.84 + ez * 0.16;
           this.setNodePos(id, x, curY, z, true);
         }
 
@@ -768,19 +769,62 @@ export class YarnPhysicsSolver {
       }
     }
 
-    // Slip-stitch seam ties stitching adjacent joined tubes firmly together at their junction root!
+    // Slip-stitch seam ties stitching adjacent joined tubes firmly together at their figure-8 (∞) root!
+    // First 2 pairs are direct front/back slip-stitch joins (tight 0.42H); pairs 2+ are X-cross stabilizers (0.86H)
+    // preventing main-chamber stuffing pressure from prying the twin ears/legs apart!
     if (graph.joinSeamPairs && graph.joinSeamPairs.length > 0) {
-      for (const [u, v] of graph.joinSeamPairs) {
+      for (let idx = 0; idx < graph.joinSeamPairs.length; idx++) {
+        const [u, v] = graph.joinSeamPairs[idx];
+        const isCrossTie = graph.joinSeamPairs.length === 4 && idx >= 2;
         this.edges.push({
           a: u,
           b: v,
-          rest: this.baseHeight * 0.55,
+          rest: this.baseHeight * (isCrossTie ? 0.88 : 0.40),
           restH: 0,
           latOffset: 0,
           kind: "course",
-          compliance: 0.002,
-          styleWidthScale: true
+          compliance: isCrossTie ? 0.002 : 0.0005,
+          styleWidthScale: true,
+          isClosingRing: !isCrossTie
         });
+      }
+    }
+    // Also lock the figure-8 waist directly on the joined round itself so 24X hugs the two 12X ears tightly!
+    if (graph.hasBranchJoin && graph.branchJoinMap) {
+      for (const [rKey, srcRounds] of Object.entries(graph.branchJoinMap)) {
+        const joinR = parseInt(rKey, 10);
+        const jRg = graph.roundRanges[joinR];
+        if (!jRg || srcRounds.length !== 2) continue;
+        const mL = graph.roundRanges[srcRounds[0]]?.count ?? 0;
+        const mR = graph.roundRanges[srcRounds[1]]?.count ?? 0;
+        if (mL >= 4 && mR >= 4 && jRg.count === mL + mR) {
+          // Tie front-center & back-center waist of the 24X join ring gently inward toward the figure-8 pinch!
+          const backL = jRg.start;
+          const backR = jRg.start + jRg.count - 1;
+          const frontL = jRg.start + mL - 1;
+          const frontR = jRg.start + mL;
+          // Waist-pinch tie keeps front & back centerlines of the 24X ring from blowing into a huge circular funnel
+          this.edges.push({
+            a: backL,
+            b: frontL,
+            rest: this.baseHeight * 1.45,
+            restH: 0,
+            latOffset: 0,
+            kind: "shear",
+            compliance: 0.08,
+            styleWidthScale: true
+          });
+          this.edges.push({
+            a: backR,
+            b: frontR,
+            rest: this.baseHeight * 1.45,
+            restH: 0,
+            latOffset: 0,
+            kind: "shear",
+            compliance: 0.08,
+            styleWidthScale: true
+          });
+        }
       }
     }
   }
@@ -940,8 +984,29 @@ export class YarnPhysicsSolver {
             // Clamp quad area gently to guard numerical stability on extreme drags
             const areaMag = Math.hypot(ax, ay, az);
             if (areaMag < 1e-5) continue;
-            const scale = areaMag > 2.2 ? (pressure * 0.25 * 2.2) / areaMag : pressure * 0.25;
-            const fx = ax * scale, fy = ay * scale, fz = az * scale;
+            // Realistic hand-stuffing pressure zoning for multi-tube dolls:
+            // - Slender branch tubes (ears / limbs) are lightly stuffed (~0.36x) so they stay plump & parallel
+            //   instead of blowing out their root seam;
+            // - Main joined chamber puffs generously sideways (chubby cheeks) & gently flatter vertically (plump dumpling head)!
+            let zoneMult = 1.0;
+            let xMult = 1.0, yMult = 1.0, zMult = 1.0;
+            if (graph.hasBranchJoin) {
+              const rdMeta = graph.rounds[rdIdx];
+              const isBranchTube = Boolean(rdMeta?.branch && rdMeta.branch.branchId !== "main");
+              const isJoinTransition = Boolean(rdMeta?.branch?.joinSourceRounds);
+              if (isBranchTube) {
+                zoneMult = 0.36;
+              } else if (isJoinTransition) {
+                zoneMult = 0.45;
+              } else {
+                xMult = 1.14;
+                zMult = 1.14;
+                yMult = 0.72;
+              }
+            }
+            const baseScale = areaMag > 2.2 ? (pressure * 0.25 * 2.2) / areaMag : pressure * 0.25;
+            const scale = baseScale * zoneMult;
+            const fx = ax * scale * xMult, fy = ay * scale * yMult, fz = az * scale * zMult;
 
             pImp[ia] += fx; pImp[ia + 1] += fy; pImp[ia + 2] += fz;
             pImp[ib] += fx; pImp[ib + 1] += fy; pImp[ib + 2] += fz;
@@ -951,7 +1016,7 @@ export class YarnPhysicsSolver {
           }
 
           // Watertight polar cap fans (R0 Magic Ring & R_last Ultimate Finish) so closed shells obey Divergence Theorem cleanly!
-          const addCapPressure = (rIdx: number, capSign: number) => {
+          const addCapPressure = (rIdx: number, capSign: number, mult = 1.0) => {
             const rg = roundRanges[rIdx];
             if (!rg || rg.count < 3) return;
             let pcx = 0, pcy = 0, pcz = 0;
@@ -968,22 +1033,23 @@ export class YarnPhysicsSolver {
               const ax = capSign * 0.5 * (u0y * u1z - u0z * u1y);
               const ay = capSign * 0.5 * (u0z * u1x - u0x * u1z);
               const az = capSign * 0.5 * (u0x * u1y - u0y * u1x);
-              const fx = ax * pressure * 0.5;
-              const fy = ay * pressure * 0.5;
-              const fz = az * pressure * 0.5;
+              const fx = ax * pressure * 0.5 * mult;
+              const fy = ay * pressure * 0.5 * mult;
+              const fz = az * pressure * 0.5 * mult;
               pImp[i0] += fx; pImp[i0 + 1] += fy; pImp[i0 + 2] += fz;
               pImp[i1] += fx; pImp[i1 + 1] += fy; pImp[i1 + 2] += fz;
               netFx += fx * 2; netFy += fy * 2; netFz += fz * 2;
             }
           };
-          // Seal ALL Magic Ring top caps (R0 + every parallel branch start, e.g. both bunny ears!)
+          // Seal ALL Magic Ring top caps (R0 + every parallel branch start, lightly stuffed when branched!)
           for (let rIdx = 0; rIdx < Math.min(limit, roundRanges.length); rIdx++) {
             if (rIdx === 0 || graph.rounds[rIdx]?.branch?.isBranchStart) {
-              addCapPressure(rIdx, -orientSign);
+              const capMult = graph.hasBranchJoin && graph.rounds[rIdx]?.branch?.branchId !== "main" ? 0.36 : 1.0;
+              addCapPressure(rIdx, -orientSign, capMult);
             }
           }
           if (isClosedStuffedDoll && this.closedBottomRound > 0) {
-            addCapPressure(this.closedBottomRound, orientSign); // Bottom/end cap faces along growDir
+            addCapPressure(this.closedBottomRound, orientSign, graph.hasBranchJoin ? 0.72 : 1.0);
           }
 
           const invAct = 1 / activeCount;
