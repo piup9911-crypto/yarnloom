@@ -440,14 +440,14 @@ export class YarnPhysicsSolver {
         curY = joinY + dirY * stepLen * 0.90;
         curR = Math.max(targetR, 0.5 * (maxAbsX + maxAbsZ));
 
-        // Seed each merged stitch as a smooth 0-twist blend between its seam-aligned parent position
-        // and the outer peanut/elliptical hull (guarantees zero self-intersection & natural ear-root transition!)
+        // Seed each merged stitch as a smooth 0-twist, X-mirror-symmetric blend between its parent
+        // and the outer peanut/elliptical hull (`(k + 0.5)` straddles front/back centerlines cleanly!)
         const ellRx = Math.max(targetR, maxAbsX * 1.02);
-        const ellRz = Math.max(targetR * 0.85, maxAbsZ * 1.15);
+        const ellRz = Math.max(targetR * 0.88, maxAbsZ * 1.15);
         for (let k = 0; k < count; k++) {
           const id = start + k;
           const nd = graph.nodes[id];
-          const theta = (k / count) * Math.PI * 2 + Math.PI * 0.5;
+          const theta = ((k + 0.5) / count) * Math.PI * 2 + Math.PI * 0.5;
           const ex = Math.cos(theta) * ellRx;
           const ez = -Math.sin(theta) * ellRz;
           let px = ex, pz = ez;
@@ -460,8 +460,8 @@ export class YarnPhysicsSolver {
             px /= nd.parents.length;
             pz /= nd.parents.length;
           }
-          const x = px * 0.55 + ex * 0.45;
-          const z = pz * 0.55 + ez * 0.45;
+          const x = px * 0.58 + ex * 0.42;
+          const z = pz * 0.58 + ez * 0.42;
           this.setNodePos(id, x, curY, z, true);
         }
 
@@ -515,7 +515,11 @@ export class YarnPhysicsSolver {
       }
 
       // Compute exact zero-twist angular phase shift around this branch's own axis `(axis.cx, axis.cz)`!
-      let phaseShift = 0;
+      // For twin-tube branches (`branchSiblingCount === 2`), offset Magic Ring by half a stitch (`PI / count`)
+      // so seam stitches `[0]` (back) and `[m-1]` (front) straddle the Z=0 midline with 100% X-mirror symmetry!
+      let phaseShift = bInfo && bInfo.branchId !== "main" && bInfo.branchSiblingCount === 2
+        ? Math.PI / Math.max(1, count)
+        : 0;
       if (!isBranchStart) {
         let sumSin = 0;
         let sumCos = 0;

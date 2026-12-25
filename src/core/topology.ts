@@ -69,10 +69,22 @@ export function buildTopology(parsed: ParseResult): TopologyGraph {
         }
       }
       joinOrderedParents[r] = orderedPrev.slice();
-      for (let b = 0; b < seamNodePerBranch.length; b++) {
-        const nextB = (b + 1) % seamNodePerBranch.length;
-        if (seamNodePerBranch.length === 2 && b > 0) break;
-        joinSeamPairs.push([seamNodePerBranch[b], seamNodePerBranch[nextB]]);
+      if (B === 2) {
+        const srcL = roundNodeIds[joinSources[0]] ?? [];
+        const srcR = roundNodeIds[joinSources[1]] ?? [];
+        if (srcL.length >= 2 && srcR.length >= 2) {
+          const mL = srcL.length;
+          const mR = srcR.length;
+          const halfR = Math.floor(mR / 2);
+          // Front-to-front & back-to-back X-mirror-symmetric seam stitches (ZERO shear twist between ears/legs!)
+          joinSeamPairs.push([srcL[0], srcR[(halfR - 1 + mR) % mR]]);
+          joinSeamPairs.push([srcL[mL - 1], srcR[halfR]]);
+        }
+      } else {
+        for (let b = 0; b < seamNodePerBranch.length; b++) {
+          const nextB = (b + 1) % seamNodePerBranch.length;
+          joinSeamPairs.push([seamNodePerBranch[b], seamNodePerBranch[nextB]]);
+        }
       }
     } else {
       const prevIds = r > 0 ? roundNodeIds[r - 1] : [];

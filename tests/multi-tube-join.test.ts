@@ -32,7 +32,10 @@ describe("Phase 1: Generic Multi-Tube Join / Branch Merge Engine", () => {
     expect(graph.rounds[5].branch?.isBranchStart).toBe(true);
     expect(graph.branchJoinMap?.[10]).toEqual([4, 9]);
     expect(graph.joinOrderedParents?.[10]?.length).toBe(24);
-    expect(graph.joinSeamPairs?.length).toBe(1);
+    expect(graph.joinSeamPairs?.length).toBe(2);
+    // Rounds AFTER the join must stay continuously connected (never reset as a new branch!)
+    expect(graph.rounds[11].branch?.isBranchStart).toBeFalsy();
+    expect(graph.nodes[graph.roundRanges[11].start].parents.length).toBeGreaterThan(0);
 
     // Every stitch in the joined round R6 has exactly 1 parent from legL or legR (0-twist 1:1 coverage!)
     const joinRange = graph.roundRanges[10];
@@ -96,25 +99,40 @@ describe("Phase 1: Generic Multi-Tube Join / Branch Merge Engine", () => {
     const headEq = roundCenter(20);
     const chinBot = roundCenter(graph.roundRanges.length - 1);
 
-    // Two distinct symmetrical ears standing upright atop the round head!
+    // Two distinct, upright, front-back-centered symmetrical ears standing seamlessly atop the round head!
+    const headUpper = roundCenter(15);
     expect(earLTip.x).toBeLessThan(-1.0);
     expect(earRTip.x).toBeGreaterThan(1.0);
     expect(Math.abs(earLTip.x + earRTip.x)).toBeLessThan(0.6);
+    expect(Math.abs(earLTip.z)).toBeLessThan(0.5);
+    expect(Math.abs(earRTip.z)).toBeLessThan(0.5);
     expect(earLTip.y).toBeGreaterThan(joinRing.y + 3.0);
     expect(earRTip.y).toBeGreaterThan(joinRing.y + 3.0);
-    expect(headEq.y).toBeLessThan(joinRing.y);
+    // Strict monotonic downward continuity from ear bases -> join ring -> upper head -> equator -> chin!
+    expect(headUpper.y).toBeLessThan(joinRing.y - 0.15);
+    expect(headEq.y).toBeLessThan(headUpper.y - 1.5);
     expect(chinBot.y).toBeLessThan(headEq.y - 2.0);
     expect(headEq.r).toBeGreaterThan(earLBase.r * 1.8);
     expect(headEq.r).toBeGreaterThan(earRBase.r * 1.8);
 
-    // Ear junction seam pair stays cleanly stitched together (no huge gap!)
-    const [seamA, seamB] = graph.joinSeamPairs![0];
-    const seamDist = Math.hypot(
-      solver.pos[seamA * 3] - solver.pos[seamB * 3],
-      solver.pos[seamA * 3 + 1] - solver.pos[seamB * 3 + 1],
-      solver.pos[seamA * 3 + 2] - solver.pos[seamB * 3 + 2]
-    );
-    expect(seamDist).toBeLessThan(1.3);
+    // Every stitch in every post-join head round is connected to its lower-round parent (zero detached disc!)
+    for (let r = 15; r < graph.roundRanges.length; r++) {
+      expect(graph.rounds[r].branch?.isBranchStart).toBeFalsy();
+      const rg = graph.roundRanges[r];
+      for (let k = 0; k < rg.count; k++) {
+        expect(graph.nodes[rg.start + k].parents.length).toBeGreaterThan(0);
+      }
+    }
+
+    // Both symmetric ear-junction seam pairs stay tightly stitched together (zero hole!)
+    for (const [seamA, seamB] of graph.joinSeamPairs!) {
+      const seamDist = Math.hypot(
+        solver.pos[seamA * 3] - solver.pos[seamB * 3],
+        solver.pos[seamA * 3 + 1] - solver.pos[seamB * 3 + 1],
+        solver.pos[seamA * 3 + 2] - solver.pos[seamB * 3 + 2]
+      );
+      expect(seamDist).toBeLessThan(1.3);
+    }
 
     // Live interactive ear tug works directly on the left ear tip and springs back!
     const tipNode = graph.roundRanges[0].start;

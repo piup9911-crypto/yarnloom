@@ -352,7 +352,7 @@ export function parsePattern(
       }
       if (srcIds.length >= 2) {
         pendingJoin = { sourceBranchIds: srcIds, bridgeChains };
-        activeBranchId = "main";
+        activeBranchId = null;
         pendingBranchStart = false;
       }
       continue;
@@ -383,7 +383,7 @@ export function parsePattern(
       const dstId = `branch-${++autoBranchSeq}`;
       cloneBranchRounds(srcId, dstId, "2");
       pendingJoin = { sourceBranchIds: [srcId, dstId], bridgeChains: 0 };
-      activeBranchId = "main";
+      activeBranchId = null;
       pendingBranchStart = false;
       continue;
     }
@@ -394,7 +394,7 @@ export function parsePattern(
       if (completedBranches.length >= 2) {
         const lastTwo = completedBranches.slice(-2);
         pendingJoin = { sourceBranchIds: lastTwo, bridgeChains: 0 };
-        activeBranchId = "main";
+        activeBranchId = null;
         pendingBranchStart = false;
       }
       continue;
