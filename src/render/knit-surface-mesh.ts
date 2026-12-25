@@ -149,18 +149,18 @@ function evalPolylineStrand(
 }
 
 function getStrandsForStyle(yarnStyle: YarnStyle): readonly StrandSpec[] {
-  // Top interlocking crochet V-chain braid (> > >) wrapping seamlessly in U & V
+  // Soft plump interlocking horizontal stitch collar (~96% full cotton coverage, NO hollow wicker gaps!)
   const topBraidBack: StrandSpec = {
     pts: [
-      [-0.08, 0.94],
-      [0.34, 0.99],
-      [0.78, 0.95],
-      [1.12, 0.92]
+      [-0.08, 0.95],
+      [0.32, 0.98],
+      [0.72, 0.95],
+      [1.10, 0.93]
     ],
-    radius: 0.095,
-    baseHeight: 0.42,
-    peakHeight: 0.80,
-    twistFreq: 3.8,
+    radius: 0.155,
+    baseHeight: 0.44,
+    peakHeight: 0.76,
+    twistFreq: 2.2,
     taperEnds: false,
     wrapU: true,
     wrapV: true
@@ -168,85 +168,85 @@ function getStrandsForStyle(yarnStyle: YarnStyle): readonly StrandSpec[] {
 
   const topBraidFront: StrandSpec = {
     pts: [
-      [-0.14, 0.87],
-      [0.24, 0.945],
-      [0.64, 0.93],
-      [1.04, 0.865]
+      [-0.10, 0.87],
+      [0.26, 0.92],
+      [0.66, 0.91],
+      [1.06, 0.86]
     ],
-    radius: 0.112,
-    baseHeight: 0.48,
-    peakHeight: 0.91,
-    twistFreq: 4.4,
+    radius: 0.165,
+    baseHeight: 0.50,
+    peakHeight: 0.84,
+    twistFreq: 2.4,
     taperEnds: false,
     wrapU: true,
     wrapV: true
   };
 
-  const neckCollar: StrandSpec = {
+  // Plush cotton side-tuck cushion bridging adjacent stitch columns smoothly (zero dark side chasms!)
+  const sideCushion: StrandSpec = {
     pts: [
-      [-0.06, 0.80],
-      [0.30, 0.835],
-      [0.70, 0.835],
-      [1.06, 0.80]
+      [-0.04, 0.30],
+      [0.02, 0.50],
+      [-0.04, 0.70]
     ],
-    radius: 0.105,
+    radius: 0.21,
     baseHeight: 0.36,
-    peakHeight: 0.74,
-    twistFreq: 4.0,
-    taperEnds: false,
+    peakHeight: 0.64,
+    twistFreq: 1.6,
+    taperEnds: true,
     wrapU: true,
     wrapV: false
   };
 
   if (yarnStyle === "yu") {
-    // 十字短针 (Yarn-Under SC): crisp overlapping X-cross kernel + snug collar + top braid
+    // 十字短针 (4-ply Milk-Cotton YU): fat, soft, tightly-packed pillowy X beads filling ~95% of cell!
     return [
-      // Lower nest cushion tucking stitch base cleanly into previous round
+      sideCushion,
+      // Lower plush base pillow tucking into previous round
       {
         pts: [
-          [0.22, 0.10],
-          [0.50, 0.14],
-          [0.78, 0.10]
+          [0.08, 0.08],
+          [0.50, 0.12],
+          [0.92, 0.08]
         ],
-        radius: 0.125,
-        baseHeight: 0.24,
-        peakHeight: 0.56,
-        twistFreq: 2.8,
+        radius: 0.21,
+        baseHeight: 0.40,
+        peakHeight: 0.68,
+        twistFreq: 1.8,
         taperEnds: true,
-        wrapU: false,
+        wrapU: true,
         wrapV: false
       },
-      // Under-leg (\): lower-left to upper-right
-      {
-        pts: [
-          [0.26, 0.10],
-          [0.39, 0.35],
-          [0.57, 0.57],
-          [0.73, 0.79]
-        ],
-        radius: 0.168,
-        baseHeight: 0.34,
-        peakHeight: 0.80,
-        twistFreq: 4.6,
-        taperEnds: true,
-        wrapU: false,
-        wrapV: false
-      },
-      neckCollar,
       topBraidBack,
       topBraidFront,
-      // Over-leg (/): lower-right to upper-left — crosses proudly over the under-leg!
+      // Fat soft under-leg (\): spans full stitch width snugly from bottom-left to top-right
       {
         pts: [
-          [0.74, 0.10],
-          [0.60, 0.36],
-          [0.41, 0.58],
-          [0.25, 0.79]
+          [0.14, 0.08],
+          [0.34, 0.34],
+          [0.62, 0.58],
+          [0.84, 0.80]
         ],
-        radius: 0.174,
-        baseHeight: 0.42,
+        radius: 0.255,
+        baseHeight: 0.48,
+        peakHeight: 0.86,
+        twistFreq: 2.6,
+        taperEnds: true,
+        wrapU: false,
+        wrapV: false
+      },
+      // Fat soft over-leg (/): crosses gently & plumply over the under-leg like real combed milk cotton!
+      {
+        pts: [
+          [0.86, 0.08],
+          [0.64, 0.35],
+          [0.36, 0.59],
+          [0.16, 0.80]
+        ],
+        radius: 0.265,
+        baseHeight: 0.54,
         peakHeight: 0.98,
-        twistFreq: 4.8,
+        twistFreq: 2.6,
         taperEnds: true,
         wrapU: false,
         wrapV: false
@@ -254,53 +254,51 @@ function getStrandsForStyle(yarnStyle: YarnStyle): readonly StrandSpec[] {
     ];
   }
 
-  // 普通短针 (Yarn-Over SC): classic plump upright V legs + readable center cleft + top braid
+  // 普通短针 (4-ply Milk-Cotton YO): plump soft V-pillows with gentle readable center crease
   return [
+    sideCushion,
     {
       pts: [
-        [0.34, 0.10],
-        [0.50, 0.16],
-        [0.66, 0.10]
+        [0.16, 0.08],
+        [0.50, 0.14],
+        [0.84, 0.08]
       ],
-      radius: 0.135,
-      baseHeight: 0.28,
-      peakHeight: 0.68,
+      radius: 0.21,
+      baseHeight: 0.40,
+      peakHeight: 0.70,
+      twistFreq: 1.8,
+      taperEnds: true,
+      wrapU: true,
+      wrapV: false
+    },
+    topBraidBack,
+    topBraidFront,
+    {
+      pts: [
+        [0.42, 0.08],
+        [0.24, 0.36],
+        [0.20, 0.60],
+        [0.28, 0.82]
+      ],
+      radius: 0.255,
+      baseHeight: 0.48,
+      peakHeight: 0.94,
       twistFreq: 2.6,
       taperEnds: true,
       wrapU: false,
       wrapV: false
     },
-    neckCollar,
-    topBraidBack,
-    topBraidFront,
-    // Left V-leg curving outward-left
     {
       pts: [
-        [0.43, 0.10],
-        [0.26, 0.37],
-        [0.23, 0.61],
-        [0.30, 0.80]
+        [0.58, 0.08],
+        [0.76, 0.36],
+        [0.80, 0.60],
+        [0.72, 0.82]
       ],
-      radius: 0.175,
-      baseHeight: 0.38,
-      peakHeight: 0.94,
-      twistFreq: 4.6,
-      taperEnds: true,
-      wrapU: false,
-      wrapV: false
-    },
-    // Right V-leg curving outward-right
-    {
-      pts: [
-        [0.57, 0.10],
-        [0.74, 0.38],
-        [0.75, 0.61],
-        [0.68, 0.80]
-      ],
-      radius: 0.175,
-      baseHeight: 0.38,
+      radius: 0.255,
+      baseHeight: 0.48,
       peakHeight: 0.92,
-      twistFreq: 4.6,
+      twistFreq: 2.6,
       taperEnds: true,
       wrapU: false,
       wrapV: false
@@ -361,11 +359,11 @@ export function createKnitStitchTextures(yarnStyle: YarnStyle): KnitStitchTextur
     for (let px = 0; px < size; px++) {
       const u = (px + 0.5) / size;
 
-      // Soft recessed stitch-hole floor: deeper at inter-stitch corners, gently cushioned at center
+      // Warm cushioned cotton under-bed: tiny soft pinprick dimples at 4-stitch corners, NEVER dark hollow holes!
       const cornerU = Math.sin(u * Math.PI);
-      const cornerV = Math.sin(clamp01(v / 0.82) * Math.PI);
-      let h = 0.07 + 0.16 * cornerU * cornerV;
-      let ao = 0.10 + 0.18 * cornerU * cornerV;
+      const cornerV = Math.sin(clamp01(v / 0.88) * Math.PI);
+      let h = 0.26 + 0.24 * cornerU * cornerV;
+      let ao = 0.24 + 0.30 * cornerU * cornerV;
       let fiberVal = 0.5;
 
       // For YO stitches, gently deepen the vertical central V-cleft so V legs separate cleanly
@@ -405,40 +403,48 @@ export function createKnitStitchTextures(yarnStyle: YarnStyle): KnitStitchTextur
             ? 0.78 + 0.22 * Math.sin(clamp01(bestT) * Math.PI)
             : 1.0;
 
-          // 4-ply helical Z-twist macro-ridges + fine combed cotton microfiber strands
-          const plyPhase = (bestT * st.twistFreq + bestCross * 0.70) * Math.PI * 2;
+          // Soft brushed 4-ply combed-cotton ply undulations + fine fuzzy fiber grain (NOT harsh hemp rope!)
+          const plyPhase = (bestT * st.twistFreq + bestCross * 0.55) * Math.PI * 2;
           const plyWave = 0.5 + 0.5 * Math.sin(plyPhase);
-          const plyRidge = Math.pow(plyWave, 0.62);
-          const plyGroove = Math.pow(1 - plyWave, 2.1);
+          const plySoft = 0.5 + 0.5 * plyWave;
 
-          const microPhase = (bestT * 24.0 + bestCross * 3.8) * Math.PI * 2;
+          const microPhase = (bestT * 28.0 + bestCross * 5.2) * Math.PI * 2;
           const micro = 0.5 + 0.5 * Math.sin(microPhase);
+          const fuzz = hash2D(px * 0.7 + sIdx * 13, py * 0.7) - 0.5;
 
           const strandH =
-            (st.baseHeight + (st.peakHeight - st.baseHeight) * cyl) *
+            (st.baseHeight + (st.peakHeight - st.baseHeight) * Math.pow(cyl, 0.78)) *
             endTaper *
-            (0.87 + 0.105 * plyRidge + 0.025 * micro);
+            (0.93 + 0.045 * plySoft + 0.022 * micro + fuzz * 0.025);
 
           const strandAo = clamp01(
-            (0.46 + 0.54 * Math.pow(cyl, 0.55)) *
-              (0.90 + 0.10 * endTaper) -
-              plyGroove * 0.11 +
-              (micro - 0.5) * 0.03
+            (0.36 + 0.64 * Math.pow(cyl, 0.58)) *
+              (0.94 + 0.06 * endTaper) -
+              (1 - plyWave) * 0.045 +
+              (micro - 0.5) * 0.025 +
+              fuzz * 0.035
           );
 
           if (strandH > h) {
-            // Soft contact crease where an elevated strand crosses above an earlier strand
-            const blendEdge = clamp01((1.0 - bestDist) * 4.5);
+            // Plush soft-edged fiber transition (zero razor-sharp CGI tube seams!)
+            const blendEdge = clamp01((1.0 - bestDist) * 2.8);
             h = h * (1 - blendEdge) + strandH * blendEdge;
             ao = ao * (1 - blendEdge) + strandAo * blendEdge;
             fiberVal = micro;
           }
-        } else if (bestDist < 1.38 && st.peakHeight > h + 0.06) {
-          // Subtle ambient occlusion shadow cast by an overlapping yarn strand onto lower strands
-          const penumbra = 1.0 - (bestDist - 1.0) / 0.38;
-          ao *= 1.0 - 0.22 * penumbra * penumbra;
+        } else if (bestDist < 1.32 && st.peakHeight > h + 0.08) {
+          const penumbra = 1.0 - (bestDist - 1.0) / 0.32;
+          ao *= 1.0 - 0.14 * penumbra * penumbra;
         }
       }
+
+      // Authentic pinpoint stitch-hole dimple ONLY where 4 neighboring stitches intersect (tiny soft dot, NOT a hollow basket window!)
+      const duCorner = Math.min(u, 1.0 - u);
+      const dvCorner = Math.min(v, Math.abs(v - 0.84));
+      const cornerPinD2 = duCorner * duCorner + dvCorner * dvCorner;
+      const pinDimple = Math.exp(-cornerPinD2 / (0.11 * 0.11));
+      h = Math.max(0.12, h - pinDimple * 0.34);
+      ao = Math.max(0.18, ao * (1.0 - pinDimple * 0.62));
 
       const idx = rowOff + px;
       heightField[idx] = clamp01(h);
@@ -453,7 +459,7 @@ export function createKnitStitchTextures(yarnStyle: YarnStyle): KnitStitchTextur
   const nImg = nPair.ctx.createImageData(size, size);
   const rImg = rPair.ctx.createImageData(size, size);
 
-  const normalStrength = 4.2;
+  const normalStrength = 2.35;
 
   const sampleH = (x: number, y: number): number => {
     const wx = ((x % size) + size) % size;
@@ -471,10 +477,10 @@ export function createKnitStitchTextures(yarnStyle: YarnStyle): KnitStitchTextur
       const ao = aoField[idx];
       const grain = (hash2D(px, py) - 0.5) * 0.04;
 
-      // Albedo: bright luminous cotton crests (245..255), soft shaded valleys (165..195)
+      // Albedo: luminous combed milk-cotton crests (246..255), gentle warm valleys (198..224 — NO dark holes!)
       const lum = Math.max(
-        165,
-        Math.min(255, Math.round(166 + ao * 89 + (fiberField[idx] - 0.5) * 4 + grain * 18))
+        180,
+        Math.min(255, Math.round(182 + ao * 73 + (fiberField[idx] - 0.5) * 5 + grain * 20))
       );
       aImg.data[p4] = lum;
       aImg.data[p4 + 1] = lum;
@@ -482,7 +488,7 @@ export function createKnitStitchTextures(yarnStyle: YarnStyle): KnitStitchTextur
       aImg.data[p4 + 3] = 255;
 
       // Bump: high-contrast relief 0..255
-      const bumpVal = Math.max(0, Math.min(255, Math.round(clamp01(h + grain * 0.5) * 255)));
+      const bumpVal = Math.max(0, Math.min(255, Math.round(clamp01((h - 0.16) / 0.82 + grain * 0.4) * 255)));
       bImg.data[p4] = bumpVal;
       bImg.data[p4 + 1] = bumpVal;
       bImg.data[p4 + 2] = bumpVal;

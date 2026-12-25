@@ -1,62 +1,43 @@
-# YarnLoom · Cloud Continuation Handoff
+# YarnLoom · Cloud & Multi-Device Handoff
 
-> Last verified checkpoint: **2026-12-25** — `tsc --noEmit` (exit 0), `vitest run` (**13/13 files, 77/77 tests passing**), `vite build` (exit 0).
+> Last verified checkpoint: **2026-12-25 (v2 Physics & High-Detail 3D Yarn Milestone)** — `tsc --noEmit` (exit 0), `vitest run` (**15/15 files, 82/82 tests passing in ~3.6s on Apple M5**), `vite build` (exit 0).
 
-## 1. What Is Already Built & Verified
+## 1. What Is Built & Verified
 
 - **Core Compiler & Stitch Provenance (`src/core/`)**
-  - Bilingual CN/US/UK parser, stitch count linter, repeat compressor, and exact global `charStart..charEnd` provenance on every `StitchOp` / `StitchNode` (`tests/parser.test.ts`, `tests/stitch-provenance.test.ts`).
-- **Generic Multi-Layer Physics (`src/physics/`)**
-  - `solver.ts`: XPBD continuous-strand crochet solver + `getHoodClearance()` backed by `computeLayerThicknessProfile` + `minLayerSeparation`.
-  - `collision-shell.ts`: 100% doll-agnostic multi-layer outward-displaced triangulated shell with Y-slice CSR grid & Ericson closest-point-on-triangle (`tests/collision-shell.test.ts`).
-  - `hood-coupling.ts`: Coupled open-seam turned hood with Newton's 3rd Law head squeeze, aligned `R1..R5` crown (zero angular inversions, `|windingTurns| === 1`, symmetric face opening), and strict `minLayerSeparation(R_body, R_hood)` clearance.
-  - `scarf-arms-physics.ts`: XPBD forked twig arms + 24-node striped collar & draped scarf tails with 3-height vertical band clearance (`~103ms` warm, zero penetration, `tests/scarf-arms-physics.test.ts`).
-- **Red-Core + Yellow-Halo Thickness Law & Mode A / B / C Engines (`src/render/`)**
-  - `knit-surface-mesh.ts` (`tests/knit-surface-mesh.test.ts`, 9/9 tests):
-    - `computeLayerThicknessProfile(yarnPlumpness)` (`body`, `hood`, `scarf`, `earmuff`, `goggle`, `nose`, `arm`)
-    - `clampStitchNormalScale(targetSlabRadius, measuredOuter)` & `minLayerSeparation(rA, rB, pressEps)`
-    - `createKnitStitchTextures(yarnStyle)` (cached 256×256 procedural 4-ply `yu`/`yo` albedo, bump, Sobel normal, roughness maps; Node-test safe)
-    - `buildContinuousKnitSurface(opts)` (generic 1-stitch-per-tile `[0,1]×[0,1]` UV quad mesh with vertex colors, blush tinting, highlight, strain, and `mesh.userData.triToNodeId` raycast picking)
-    - `buildYellowHaloShellMesh(...)` (translucent `#f2b824` thickness envelope) & `buildScarfKnitBandMesh(...)`
-  - `snowman-assembly.ts` (`tests/snowman.test.ts`, `tests/symmetry.test.ts`):
-    - Mode B (`"yarn"`): all instanced 3D stitch normal extents clamped `<= R_slab + 1e-4`.
-    - Mode A (`"knit-mesh"`): continuous knit surfaces + striped scarf band with `triToNodeId` stitch picking.
-    - Mode C (`"skeleton"`): Red-Core `#d9483b` 1D wireframes + non-blocking translucent `#f2b824` Yellow Halo shells (`showYellowHalo`).
-    - Bilateral `:L`/`:R` symmetry, 3-axis XYZ Euler transforms, surface-craft embroidery & blush (`src/render/surface-craft.ts`, `tests/surface-craft.test.ts`).
-- **Studio UI & Viewport (`src/render/scene3d.ts`, `src/main.ts`, `src/styles/studio.css`, `src/i18n/strings.ts`)**
-  - Full-stage 3D viewport, unified left pattern panel (JIS 2D chart only for `@flat`), bidirectional 3D ⇄ Written Pattern stitch pinpointing, C4D `TransformControls`, long-press/right-click context menu, and gizmo-free Solo Pattern Inspection mode.
+  - Bilingual CN/US/UK parser, stitch count linter, repeat compressor, and exact global `charStart..charEnd` provenance on every `StitchOp` / `StitchNode` (`tests/parser-translator.test.ts`, `tests/stitch-provenance.test.ts`).
+- **Unified Worm-Swarm Collision Substrate (`src/physics/cloth-world.ts`)**
+  - `VoxelSDF`: lazy-cached 3D trilinearly-interpolated Signed Distance Field over any host cloth shell (C1-smooth normals, O(1) lookup, eliminates triangle-seam snapping).
+  - `SpatialParticleGrid`: O(N) uniform 3D spatial hash grid for multi-layer particle/strand separation.
+  - `computePartYarnSlab(yarnScale, yarnPlumpness)` & `computeSoftLayerContact(rParent, rChild, softNesting = 0.26)`: universal yarn-weight-driven thickness & soft-wool-nesting contact formula (26% fiber compression eliminates bloated air walls without clipping).
+- **Inter-Yarn Coupled XPBD Physics (`src/physics/`)**
+  - `solver.ts`: XPBD continuous-strand crochet solver + viscous micro-tremor convergence sleep (`converged` locks cleanly in <1s, eliminating scarf twitching).
+  - `collision-shell.ts`, `hood-coupling.ts`, `scarf-arms-physics.ts`: smooth open-front hood coupling, 3-band neck scarf & forked twig arms, all hugging snugly via soft-wool nesting.
+- **High-Detail 3D Yarn Renderer & Surface Craft (`src/render/`)**
+  - **Default `3D 立体毛线` (`yarn`)**: upgraded smooth **12-sided circular yarn tubes** (`stitch-geometry.ts`, single `InstancedMesh` draw call per archetype) + Retina DPR 2.0 + `2048×2048` soft shadow map + Yellow-Halo normal clamping.
+  - **Dynamic Yarn-Thickness Surface Craft (`surface-craft.ts`)**: stitch-hole embroidery and powdery blush decals dynamically seat onto `hostSlabRadius` (no floating wire arches under the nose at any yarn weight).
+  - **Flush Sewn Accessories (`snowman-assembly.ts`)**: zero fake inner cotton spheres inside flat 2-round earmuffs; zeroed `z = 0` bases seated smoothly via `VoxelSDF`.
+  - **1D Red-Core + Yellow-Halo Inspector (`skeleton`)** and **Watertight Cloth Shell Lab (`knit-mesh`, `solid-knit-cloth.ts`)** with T-junction zipper sealing and `triToNodeId` stitch picking.
+- **Studio UX (`src/main.ts`, `src/render/scene3d.ts`)**
+  - Full-stage 3D viewport, unified left written pattern + flat-only JIS 2D chart, bidirectional 3D ⇄ pattern stitch pinpointing, C4D 3-axis XYZ `TransformControls`, long-press/right-click context menu, and gizmo-free Solo Pattern Inspection mode.
 
 ---
 
-## 2. Immediate Next Step (1-Step Finish for Mode A / B / C Live Switcher)
+## 2. Planned Next Milestones
 
-The core engines in `src/render/knit-surface-mesh.ts` and `src/render/snowman-assembly.ts` are **already complete and tested**. Only the UI + body-renderer wiring remains:
-
-1. **`src/core/types.ts` / `src/render/scene3d.ts`**:
-   - Extend `RenderViewStyle` to include `"knit-mesh"` alongside `"yarn"`, `"strain"`, `"skeleton"`, `"follow"`.
-   - In **Mode B (`"yarn"`)**: clamp body stitch `tmpN` length using `computeClampedNormalScale` / `clampStitchNormalScale(profile.body, measured.outer)` so body stitches stay strictly `<= profile.body` inside Body's Yellow Halo.
-   - In **Mode A (`"knit-mesh"`)**: render the body mesh with `buildContinuousKnitSurface(...)` (passing live `blushTintMap`, `selectedRound`, `selectedStitchIndex`, `yarnStyle`, `slabRadius: profile.body`, `surfaceOffset: 0.85 * profile.body`), wire raycast `hit.faceIndex -> mesh.userData.triToNodeId[hit.faceIndex]` into stitch picking, and pass `{ renderMode: "knit-mesh", yarnPlumpness, selectedStitch }` into `buildSnowmanAssemblySceneGroup(...)`.
-   - In **Mode C (`"skeleton"`)**: render body Red-Core 1D wireframes + `buildYellowHaloShellMesh(graph, positions, profile.body)` (`raycast = () => {}`) alongside `{ renderMode: "skeleton", showYellowHalo: true, yarnPlumpness }` for accessories.
-   - Dispose all Mode A knit meshes and Yellow Halo meshes cleanly in `rebuild()` and `dispose()` (zero WebGL leaks).
-2. **`src/main.ts`, `src/i18n/strings.ts`, `src/styles/studio.css`**:
-   - Add a crisp one-click style switcher card for **Mode A (`连续针织贴图` / `Knit Mesh`)** next to **Mode B (`3D 立体毛线 · 黄壳限厚` / `3D Yarn (Clamped)`)** and **Mode C (`红芯黄壳线网` / `Red-Core + Halo`)**.
-   - Keep zero emojis in all UI labels/HTML/CSS.
-3. **Verify**:
-   - Run `npm run typecheck`, `npm test`, and `npm run build`.
+1. **Interactive General Scarf / Ribbon / Belt Wrapping**:
+   - Allow users on any doll (no reference photo needed) to draw/select a wrap ring path on the host `VoxelSDF`, pick a knot template (crossover, slip knot, bow, double wrap) + knot side, or drag ribbon tails interactively while XPBD + gravity + `VoxelSDF` settle the final draped shape based on actual written pattern stitch count.
+2. **Per-Part Yarn Weight Selector & Adaptive Quality LOD**:
+   - Expose per-part yarn weight presets (`2-ply split`, `4-ply milk cotton`, `5-ply cotton`, `chunky chenille`, `lace`) driving `computePartYarnSlab` live, plus Desktop High-Detail (`12-14` radial segs, `2048` shadows) vs Mobile Lightweight (`8` radial segs, `1024` shadows) quality toggle.
+3. **Tapestry / Inline Multi-Color Crochet**:
+   - Per-stitch inline color runs (`蓝2X, 绿6X, 黄11X`) + 3D single-stitch color paintbrush that auto-generates color-run written patterns.
+4. **General Multi-Part Doll Composer (`+ Add Part`)**:
+   - Universal mount modes (`Sewn Flush`, `Wrap / Ring`, `Cap / Drape`) for arbitrary multi-part amigurumi & garments.
 
 ---
 
-## 3. Planned Next Milestones (Backlog)
+## 3. Design Constraints
 
-1. **Tapestry / Inline Multi-Color Crochet**:
-   - Per-stitch inline color runs (e.g., `蓝2X, 绿6X, 黄11X`) in `parser.ts` + interactive 3D single-stitch color paintbrush that auto-generates color-run written patterns.
-2. **General Multi-Part Doll Assembly**:
-   - Move beyond the snowman physics testbench to a fully generic `+ Add Part` composer supporting 3 universal mount modes: `Free / Bilateral Symmetry`, `Wrap / Ring` (any target round for scarves, belts, headbands), and `Cap / Drape` (any round range for hats, hoods, vests).
-
----
-
-## 4. Design Constraints
-
-- **100% Doll-Agnostic Physics**: never hardcode snowman/head/belly/neck coordinates inside generic physics or collision modules.
+- **100% Doll-Agnostic Physics**: never hardcode doll-specific coordinates inside generic physics, SDF, or collision modules.
 - **Zero Emojis in UI**: maintain the warm tactile Yarn Atelier visual system (`#f7f3ec` linen, `#b85337` terracotta, `#3f6b56` sage).
-- **Zero External Runtime Assets**: all yarn/knit textures remain procedurally generated offline.
+- **License**: GNU AGPL-3.0-only (see `LICENSE`).

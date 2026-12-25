@@ -705,14 +705,11 @@ describe("buildSnowmanAssemblySceneGroup Bilateral Split & Finishing Options", (
       expect(earHitL.signedDist).toBeLessThan(0.25);
       expect(earHitR.signedDist).toBeGreaterThanOrEqual(-0.08);
       expect(earHitR.signedDist).toBeLessThan(0.25);
-      // Inner earmuff pad sits strictly at z > 0 (never pokes behind the crocheted R2 rim!)
-      const earPad = earR.children.find(
+      // v2: ZERO fake inner white cotton SphereGeometry pad inside flat 2-round crocheted earmuffs!
+      const fakeEarPad = earR.children.find(
         (c) => c instanceof THREE.Mesh && !(c instanceof THREE.InstancedMesh)
-      ) as THREE.Mesh;
-      expect(earPad).toBeDefined();
-      earPad.geometry.computeBoundingBox();
-      const padBackZ = earPad.position.z + earPad.geometry.boundingBox!.min.z * earPad.scale.z;
-      expect(padBackZ).toBeGreaterThan(0);
+      );
+      expect(fakeEarPad).toBeUndefined();
 
       // 2. Goggles seat flush onto dressedShell forehead skin symmetrically (zero gap, zero burial!)
       const gogL = group.children.find((c) => c.userData?.partId === "goggles:L")!;
@@ -725,11 +722,11 @@ describe("buildSnowmanAssemblySceneGroup Bilateral Split & Finishing Options", (
       expect(gogHitR.signedDist).toBeGreaterThanOrEqual(-0.05);
       expect(gogHitR.signedDist).toBeLessThan(0.25);
 
-      // 3. Carrot nose base seats flush onto bodyShell white face skin (signedDist ~ 0.02)
+      // 3. Carrot nose base seats flush into soft white face wool via VoxelSDF (signedDist ~ -0.03..+0.08)
       const nose = group.children.find((c) => c.userData?.partId === "nose")!;
       const noseHit = bodyShell.queryNearest(nose.position)!;
-      expect(noseHit.signedDist).toBeGreaterThanOrEqual(0.0);
-      expect(noseHit.signedDist).toBeLessThan(0.15);
+      expect(noseHit.signedDist).toBeGreaterThanOrEqual(-0.08);
+      expect(noseHit.signedDist).toBeLessThan(0.12);
 
       // 4. Wooden belly buttons sit PROUDLY ON TOP of bodyShell white belly yarn (signedDist >= 0.08 -> NEVER buried, <= 0.25 -> NEVER floating!)
       const finishing = group.children.find((c) => c.userData?.partId === "finishing")!;

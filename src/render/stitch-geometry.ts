@@ -11,14 +11,17 @@ import type { StitchArchetype, YarnStyle } from "../core/types";
 function makePlumpYarnArc(
   pts: Array<[number, number, number]>,
   radius: number,
-  tubularSegments = 12,
-  radialSegments = 7
+  tubularSegments = 16,
+  radialSegments = 12
 ): THREE.BufferGeometry {
+  // Ensure smooth circular yarn cross-sections even when callers pass lightweight historical segment counts
+  const smoothTubular = Math.max(10, Math.round(tubularSegments * 1.35));
+  const smoothRadial = Math.max(10, radialSegments >= 7 ? 12 : 10);
   const vectors = pts.map(([x, y, z]) => new THREE.Vector3(x, y, z));
   const curve = new THREE.CatmullRomCurve3(vectors, false, "centripetal", 0.5);
   const arcLen = Math.max(0.1, curve.getLength());
 
-  const tube = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
+  const tube = new THREE.TubeGeometry(curve, smoothTubular, radius, smoothRadial, false);
   const uv = tube.getAttribute("uv") as THREE.BufferAttribute;
   const uScale = arcLen * 0.95;
   for (let i = 0; i < uv.count; i++) {
@@ -28,13 +31,13 @@ function makePlumpYarnArc(
 
   const parts: THREE.BufferGeometry[] = [tube.index ? tube.toNonIndexed() : tube];
 
-  // Clean subtle rounded ends (low poly so mobile stays fast!)
-  const startCap = new THREE.SphereGeometry(radius * 0.95, 5, 4);
+  // Smooth rounded yarn caps matching 12-sided circular wool cross-sections
+  const startCap = new THREE.SphereGeometry(radius * 0.95, 8, 6);
   startCap.translate(vectors[0].x, vectors[0].y, vectors[0].z);
   parts.push(startCap.index ? startCap.toNonIndexed() : startCap);
 
   const endPt = vectors[vectors.length - 1];
-  const endCap = new THREE.SphereGeometry(radius * 0.95, 5, 4);
+  const endCap = new THREE.SphereGeometry(radius * 0.95, 8, 6);
   endCap.translate(endPt.x, endPt.y, endPt.z);
   parts.push(endCap.index ? endCap.toNonIndexed() : endCap);
 

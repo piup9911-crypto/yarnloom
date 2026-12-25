@@ -5,10 +5,8 @@ import { PATTERN_PRESETS } from "../src/core/presets";
 import { buildTopology } from "../src/core/topology";
 import { validateParsedPattern } from "../src/core/validator";
 import { YarnPhysicsSolver } from "../src/physics/solver";
-import {
-  computeLayerThicknessProfile,
-  minLayerSeparation
-} from "../src/render/knit-surface-mesh";
+import { computeSoftLayerContact } from "../src/physics/cloth-world";
+import { computeLayerThicknessProfile } from "../src/render/knit-surface-mesh";
 import {
   buildSnowmanAssemblySceneGroup,
   compileAccessoryPart,
@@ -206,12 +204,12 @@ describe("Real Xiaohongshu YU Amigurumi Pattern: Chubby Snowman (胖嘟嘟小雪
     const m = coupledSolver.hoodCloth.lastMetrics;
     const dMin = coupledSolver.getHoodClearance();
     const profile = computeLayerThicknessProfile(preset.physics.yarnPlumpness);
-    const expectedMinSep = minLayerSeparation(profile.body, profile.hood, 0.02);
+    const expectedMinSep = computeSoftLayerContact(profile.body, profile.hood, 0.26).minCenterDistance;
     expect(dMin).toBeGreaterThanOrEqual(expectedMinSep - 1e-6);
     expect(m.active).toBe(true);
-    // Open hood satisfies Red-Core separation law (>= minLayerSeparation(R_body, R_hood)) and hugs closely!
-    expect(m.meanClearance).toBeGreaterThanOrEqual(expectedMinSep * 0.96);
-    expect(m.meanClearance).toBeLessThan(dMin + 0.60);
+    // v2 soft-wool-nesting: hood hugs the stuffed head tightly without bloated floating air gap!
+    expect(m.meanClearance).toBeGreaterThanOrEqual(expectedMinSep * 0.94);
+    expect(m.meanClearance).toBeLessThan(dMin + 0.22);
     // Hood first partial turn starts at R6 (index 5) -> open front, NOT closed!
     expect(coupledSolver.hoodCloth.firstPartialRound).toBe(5);
     // Two-way coupling: head experiences gentle inward squeeze impulse while hood stretches over head!

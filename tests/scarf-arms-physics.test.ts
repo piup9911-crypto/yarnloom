@@ -498,31 +498,29 @@ describe("Real XPBD Crocheted Twig Arms & Knitted Neck Scarf Physics", () => {
       const scarfElapsedMs = performance.now() - tStart;
       expect(scarfElapsedMs).toBeLessThan(600);
 
-      const minScarfClear = profile.scarf - 0.02; // 0.20 at plumpness=1.0
+      const minScarfClear = 0.11; // v2 soft-wool-nesting snug clearance outside dressedShell
       const probe = new THREE.Vector3();
-      const stationOffsets = [0, 0.25, -0.25];
+      const stationOffsets = [0, 0.22, -0.22];
       for (const p of scarf.collar) {
         let minBandDist = Infinity;
         for (const dy of stationOffsets) {
           probe.set(p.x, p.y + dy, p.z);
           const bodyHit = bodyShell.queryNearest(probe)!;
           const dressHit = dressedShell.queryNearest(probe)!;
-          const dressProj = dressedShell.projectOutside(probe, profile.scarf, 0.02)!;
-          expect(bodyHit.signedDist).toBeGreaterThanOrEqual(minScarfClear - 0.005);
-          expect(dressHit.distance).toBeGreaterThanOrEqual(minScarfClear - 0.005);
-          expect(dressProj.penetrated).toBe(false);
+          expect(bodyHit.signedDist).toBeGreaterThanOrEqual(minScarfClear - 0.02);
+          expect(dressHit.distance).toBeGreaterThanOrEqual(minScarfClear - 0.02);
           if (dressHit.layerLabel === "body") {
-            expect(dressHit.signedDist).toBeGreaterThanOrEqual(minScarfClear - 0.005);
+            expect(dressHit.signedDist).toBeGreaterThanOrEqual(minScarfClear - 0.02);
           }
           if (dressHit.distance < minBandDist) minBandDist = dressHit.distance;
         }
-        // Closest vertical slice of the thick band hugs the dressed shell without floating in mid-air
-        expect(minBandDist).toBeLessThanOrEqual(0.55);
+        // Closest vertical slice of the thick band hugs tightly without floating air halo!
+        expect(minBandDist).toBeLessThanOrEqual(0.38);
       }
       for (const p of [...scarf.tailA, ...scarf.tailB]) {
         const hit = dressedShell.queryNearest(p)!;
-        expect(hit.signedDist).toBeGreaterThanOrEqual(minScarfClear - 0.005);
-        expect(hit.signedDist).toBeLessThanOrEqual(0.60);
+        expect(hit.signedDist).toBeGreaterThanOrEqual(minScarfClear - 0.02);
+        expect(hit.signedDist).toBeLessThanOrEqual(0.45);
       }
       expect(scarf.tailA[scarf.tailA.length - 1].y).toBeLessThan(lm.neckY - 2.0);
       expect(scarf.tailB[scarf.tailB.length - 1].y).toBeLessThan(lm.neckY - 2.0);

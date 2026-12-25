@@ -686,15 +686,19 @@ class YarnLoomStudio {
                   <span data-i18n="renderYarn"></span>
                   <small data-i18n="renderYarnSub"></small>
                 </button>
-                <button class="mode-card" data-render="strain">
-                  <span data-i18n="renderStrain"></span>
-                  <small data-i18n="renderStrainSub"></small>
+                <button class="mode-card" data-render="knit-mesh">
+                  <span data-i18n="renderKnitMesh"></span>
+                  <small data-i18n="renderKnitMeshSub"></small>
                 </button>
                 <button class="mode-card" data-render="skeleton">
                   <span data-i18n="renderSkel"></span>
                   <small data-i18n="renderSkelSub"></small>
                 </button>
-                <button class="mode-card" data-render="follow">
+                <button class="mode-card" data-render="strain">
+                  <span data-i18n="renderStrain"></span>
+                  <small data-i18n="renderStrainSub"></small>
+                </button>
+                <button class="mode-card" data-render="follow" style="grid-column: 1 / -1;">
                   <span data-i18n="renderFollow"></span>
                   <small data-i18n="renderFollowSub"></small>
                 </button>

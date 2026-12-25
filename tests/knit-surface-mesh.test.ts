@@ -237,8 +237,8 @@ describe("Shared Layer Thickness Registry (Red-Core / Yellow-Halo)", () => {
       }
 
       // Luminous cotton crests (245..255) and soft shaded valleys (165..195)
-      expect(minA).toBeGreaterThanOrEqual(165);
-      expect(minA).toBeLessThanOrEqual(195);
+      expect(minA).toBeGreaterThanOrEqual(175);
+      expect(minA).toBeLessThanOrEqual(218);
       expect(maxA).toBeGreaterThanOrEqual(245);
       expect(maxA).toBeLessThanOrEqual(255);
 

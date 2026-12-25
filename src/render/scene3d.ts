@@ -7,13 +7,20 @@ import {
 import type { PartTransform, StitchArchetype, StitchNode, TopologyGraph, YarnStyle } from "../core/types";
 import { createStitchGeometryLibrary, type StitchGeometryLibrary } from "./stitch-geometry";
 import {
+  buildYellowHaloShellMesh,
+  computeLayerThicknessProfile
+} from "./knit-surface-mesh";
+import { buildSolidKnitClothMesh } from "./solid-knit-cloth";
+import {
   applySymmetryTransform,
   buildSnowmanAssemblySceneGroup,
+  computeClampedNormalScale,
   extractSnowmanLandmarks,
   getAccessoryAnchorPosition,
   mirrorPartId,
   parsePartId,
   resolveSideTransform,
+  type AccessoryRenderMode,
   type CompiledAccessoryPart,
   type SnowmanLandmarks
 } from "./snowman-assembly";
@@ -30,7 +37,7 @@ import {
 } from "./surface-craft";
 import { createYarnTextures, type YarnTextureSet } from "./yarn-textures";
 
-export type RenderViewStyle = "yarn" | "strain" | "skeleton" | "follow";
+export type RenderViewStyle = "yarn" | "knit-mesh" | "strain" | "skeleton" | "follow";
 export type InteractMode = "orbit" | "embroidery" | "blush" | "tug";
 export type GizmoMode = "translate" | "rotate" | "scale" | "pin";
 
@@ -93,6 +100,9 @@ export class CrochetScene3D {
 
   private instancedMeshes = new Map<StitchArchetype, THREE.InstancedMesh>();
   private instanceToNode = new Map<StitchArchetype, number[]>();
+  private bodyKnitMesh: THREE.Mesh | null = null;
+  private bodyYellowHaloMesh: THREE.Mesh | null = null;
+  private showYellowHalo = true;
   private skeletonLines: THREE.LineSegments | null = null;
   private stuffingCoreMesh: THREE.Mesh | null = null;
   private stuffingCoreMaterial: THREE.MeshStandardMaterial;
@@ -103,6 +113,7 @@ export class CrochetScene3D {
   private showSnowmanFinishing = false;
   private lastLandmarks: SnowmanLandmarks | null = null;
   private latestHoodPos: Float32Array<ArrayBufferLike> | undefined = undefined;
+  private lastBuiltHoodPos: Float32Array | null = null;
   private highlightPartId = "body";
   private selectedPartId: string | null = null;
   private selectedStitch: SelectedStitchRef | null = null;
@@ -219,7 +230,7 @@ export class CrochetScene3D {
       alpha: false,
       preserveDrawingBuffer: true
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -235,7 +246,7 @@ export class CrochetScene3D {
     const key = new THREE.DirectionalLight("#fff7ea", 1.64);
     key.position.set(13, 16, 12);
     key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.mapSize.set(2048, 2048);
     key.shadow.camera.near = 2;
     key.shadow.camera.far = 48;
     const sBound = 14;
@@ -383,11 +394,14 @@ export class CrochetScene3D {
     this.isBlushPainting = false;
     this.lastBlushPaintPos.set(Infinity, Infinity, Infinity);
     this.lastLandmarks = null;
+    this.lastBuiltHoodPos = null;
     this.assemblyDirty = true;
     this.blushTintMap = new Float32Array(0);
     this.blushTintDirty = true;
     this.surfaceCraftDirty = true;
     this.clearSurfaceCraftGroup();
+    this.clearBodyKnitMesh();
+    this.clearBodyYellowHaloMesh();
     this.rebuildInstancedMeshes();
     this.rebuildSkeletonMesh();
     this.rebuildStuffingCoreMesh();
@@ -447,15 +461,18 @@ export class CrochetScene3D {
   public setBodyVisible(visible: boolean): void {
     if (this.bodyVisible === visible) return;
     this.bodyVisible = visible;
-    const showYarn = this.bodyVisible && this.renderStyle !== "skeleton";
+    const showInstanced =
+      this.bodyVisible && this.renderStyle !== "skeleton" && this.renderStyle !== "knit-mesh";
     for (const mesh of this.instancedMeshes.values()) {
-      mesh.visible = showYarn;
+      mesh.visible = showInstanced;
     }
     if (this.skeletonLines) {
       this.skeletonLines.visible = this.bodyVisible && this.renderStyle === "skeleton";
     }
     this.drawstringGroup.visible = this.bodyVisible;
     if (!this.bodyVisible) {
+      if (this.bodyKnitMesh) this.bodyKnitMesh.visible = false;
+      if (this.bodyYellowHaloMesh) this.bodyYellowHaloMesh.visible = false;
       if (this.stuffingCoreMesh) this.stuffingCoreMesh.visible = false;
       if (this.surfaceCraftGroup) this.surfaceCraftGroup.visible = false;
       if (this.selectedStitch?.partId === "body") {
@@ -752,9 +769,9 @@ export class CrochetScene3D {
 
   public setRenderStyle(style: RenderViewStyle): void {
     this.renderStyle = style;
-    const showYarn = this.bodyVisible && style !== "skeleton";
+    const showInstanced = this.bodyVisible && style !== "skeleton" && style !== "knit-mesh";
     for (const mesh of this.instancedMeshes.values()) {
-      mesh.visible = showYarn;
+      mesh.visible = showInstanced;
     }
     if (this.skeletonLines) {
       this.skeletonLines.visible = this.bodyVisible && style === "skeleton";
@@ -808,6 +825,7 @@ export class CrochetScene3D {
   ): void {
     const prevSel = this.selectedRound;
     const prevPart = this.highlightPartId;
+    const prevPlump = this.yarnPlumpness;
     this.selectedRound = selectedRound;
     this.activeRoundLimit = activeRoundLimit;
     this.yarnPlumpness = yarnPlumpness;
@@ -815,8 +833,15 @@ export class CrochetScene3D {
     if (drawstringAmount !== undefined) this.drawstringAmount = drawstringAmount;
     if (stuffingAmount !== undefined) this.stuffingAmount = stuffingAmount;
     if (highlightPartId !== undefined) this.highlightPartId = highlightPartId;
-    if (prevSel !== this.selectedRound || prevPart !== this.highlightPartId) {
+    if (
+      prevSel !== this.selectedRound ||
+      prevPart !== this.highlightPartId ||
+      Math.abs(prevPlump - this.yarnPlumpness) > 1e-4
+    ) {
       this.assemblyDirty = true;
+      if (Math.abs(prevPlump - this.yarnPlumpness) > 1e-4) {
+        this.surfaceCraftDirty = true;
+      }
     }
     this.refreshInstances();
   }
@@ -838,9 +863,26 @@ export class CrochetScene3D {
     }
     if (hoodPositions !== undefined) {
       this.latestHoodPos = hoodPositions;
-      this.assemblyDirty = true;
+      // Hysteresis filter: only trigger full accessory/scarf rebuild when the hood actually moved
+      // meaningfully (> 0.055 units), preventing sub-millimeter solver micro-tremors from twitching the scarf!
+      if (!this.lastBuiltHoodPos || this.lastBuiltHoodPos.length !== hoodPositions.length) {
+        this.assemblyDirty = true;
+      } else {
+        let maxHoodDelta = 0;
+        for (let i = 0; i < hoodPositions.length; i += 3) {
+          const dx = Math.abs(hoodPositions[i] - this.lastBuiltHoodPos[i]);
+          const dy = Math.abs(hoodPositions[i + 1] - this.lastBuiltHoodPos[i + 1]);
+          const dz = Math.abs(hoodPositions[i + 2] - this.lastBuiltHoodPos[i + 2]);
+          const d = dx + dy + dz;
+          if (d > maxHoodDelta) maxHoodDelta = d;
+        }
+        if (maxHoodDelta > 0.055) {
+          this.assemblyDirty = true;
+        }
+      }
     } else if (this.latestHoodPos !== undefined) {
       this.latestHoodPos = undefined;
+      this.lastBuiltHoodPos = null;
       this.assemblyDirty = true;
     }
     this.refreshInstances();
@@ -920,6 +962,8 @@ export class CrochetScene3D {
       this.stuffingCoreMesh = null;
     }
     this.stuffingCoreMaterial.dispose();
+    this.clearBodyKnitMesh();
+    this.clearBodyYellowHaloMesh();
     this.clearAssemblyGroup();
     this.clearSurfaceCraftGroup();
     this.clearSelectionBoxes();
@@ -982,7 +1026,8 @@ export class CrochetScene3D {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
-      mesh.visible = this.bodyVisible && this.renderStyle !== "skeleton";
+      mesh.visible =
+        this.bodyVisible && this.renderStyle !== "skeleton" && this.renderStyle !== "knit-mesh";
       this.scene.add(mesh);
       this.instancedMeshes.set(archetype, mesh);
       this.instanceToNode.set(archetype, ids);
@@ -1023,7 +1068,7 @@ export class CrochetScene3D {
 
     const posArr = new Float32Array(segPairs.length * 6);
     const colArr = new Float32Array(segPairs.length * 6);
-    const cCourse = new THREE.Color("#b85337");
+    const cCourse = new THREE.Color("#d9483b");
     const cPost = new THREE.Color("#4f6d84");
 
     for (let i = 0; i < segPairs.length; i++) {
@@ -1253,8 +1298,11 @@ export class CrochetScene3D {
     const bodyStitchSelected = this.selectedStitch?.partId === "body";
     const selectedBodyNodeId = bodyStitchSelected ? this.selectedStitch!.nodeId : -1;
     const plump = Math.max(0.75, this.yarnPlumpness);
+    const thicknessProfile = computeLayerThicknessProfile(this.yarnPlumpness);
     const applyBlushTint =
-      (this.renderStyle === "yarn" || this.renderStyle === "follow") &&
+      (this.renderStyle === "yarn" ||
+        this.renderStyle === "knit-mesh" ||
+        this.renderStyle === "follow") &&
       this.surfaceCraft.blushDabs.length > 0;
     if (applyBlushTint && (this.blushTintDirty || this.blushTintMap.length !== nodes.length * 4)) {
       this.blushTintMap = computeBlushTintMap(this.graph, pos, this.surfaceCraft.blushDabs);
@@ -1263,6 +1311,15 @@ export class CrochetScene3D {
 
     for (const [archetype, mesh] of this.instancedMeshes.entries()) {
       const nodeIds = this.instanceToNode.get(archetype)!;
+      const measured = this.geomLib.getMeasuredThickness(archetype, this.yarnStyle);
+      const isReliefPost = archetype === "fpdc" || archetype === "bpdc";
+      const bodySlabCap = isReliefPost ? thicknessProfile.body * 1.45 : thicknessProfile.body;
+      const clampedNormalBase = computeClampedNormalScale(
+        0.96 * plump,
+        bodySlabCap,
+        measured.outer,
+        measured.inner
+      );
       for (let inst = 0; inst < nodeIds.length; inst++) {
         const id = nodeIds[inst];
         const nd: StitchNode = nodes[id];
@@ -1389,7 +1446,7 @@ export class CrochetScene3D {
         const popScale = isExactSel ? 1.14 : isGroupSel ? 1.07 : 1.0;
         const scaleX = stitchWidth * (1.06 + (plump - 1) * 0.22) * popScale;
         const scaleY = (postHeight / authoredH) * 1.04 * popScale;
-        const scaleZ = 0.96 * plump * popScale;
+        const scaleZ = clampedNormalBase * popScale;
 
         this.tmpBasis.makeBasis(
           this.tmpT.multiplyScalar(scaleX),
@@ -1480,10 +1537,80 @@ export class CrochetScene3D {
       this.stitchFocusRing.visible = false;
     }
 
+    // v2 Solid Knit Cloth (knit-mesh): watertight 2x2 pillowed 3D crochet bead relief + double-sided thick rims
+    if (this.bodyVisible && this.renderStyle === "knit-mesh") {
+      this.clearBodyKnitMesh();
+      this.bodyKnitMesh = buildSolidKnitClothMesh({
+        graph: this.graph,
+        positions: pos,
+        yarnStyle: this.yarnStyle,
+        slabRadius: thicknessProfile.body,
+        doubleSidedSolid: !isClosedDoll,
+        activeRoundLimit: limit,
+        closeBottomCap: isClosedDoll,
+        closeTopCap: isRound,
+        blushTintMap: applyBlushTint ? this.blushTintMap : undefined,
+        selectedRound:
+          focusActive && this.highlightPartId === "body" ? focusRound : undefined,
+        selectedStitchIndex: bodyStitchSelected ? selectedBodyNodeId : undefined,
+        highlightNodes:
+          bodyStitchSelected && this.selectedStitchGroupSet.size > 0
+            ? this.selectedStitchGroupSet
+            : undefined,
+        partId: "body",
+        stitchPartId: "body"
+      });
+      this.bodyKnitMesh.castShadow = true;
+      this.bodyKnitMesh.receiveShadow = true;
+      this.bodyKnitMesh.frustumCulled = false;
+      this.scene.add(this.bodyKnitMesh);
+    } else {
+      this.clearBodyKnitMesh();
+    }
+
+    // Mode C (skeleton): translucent Yellow Thickness Halo envelope around body Red-Core wire
+    if (this.bodyVisible && this.renderStyle === "skeleton" && this.showYellowHalo) {
+      this.clearBodyYellowHaloMesh();
+      this.bodyYellowHaloMesh = buildYellowHaloShellMesh(
+        this.graph,
+        pos,
+        thicknessProfile.body
+      );
+      this.bodyYellowHaloMesh.raycast = () => {};
+      this.bodyYellowHaloMesh.frustumCulled = false;
+      this.scene.add(this.bodyYellowHaloMesh);
+    } else {
+      this.clearBodyYellowHaloMesh();
+    }
+
     this.updateStuffingCore(isClosedDoll, roundCx, roundCz);
     this.updateAssemblyGroup();
     this.updateSurfaceCraftGroup();
     this.updateDrawstringCords();
+  }
+
+  private clearBodyKnitMesh(): void {
+    if (!this.bodyKnitMesh) return;
+    this.scene.remove(this.bodyKnitMesh);
+    this.bodyKnitMesh.geometry.dispose();
+    if (Array.isArray(this.bodyKnitMesh.material)) {
+      for (const m of this.bodyKnitMesh.material) m.dispose();
+    } else {
+      this.bodyKnitMesh.material.dispose();
+    }
+    this.bodyKnitMesh = null;
+  }
+
+  private clearBodyYellowHaloMesh(): void {
+    if (!this.bodyYellowHaloMesh) return;
+    this.scene.remove(this.bodyYellowHaloMesh);
+    this.bodyYellowHaloMesh.geometry.dispose();
+    if (Array.isArray(this.bodyYellowHaloMesh.material)) {
+      for (const m of this.bodyYellowHaloMesh.material) m.dispose();
+    } else {
+      this.bodyYellowHaloMesh.material.dispose();
+    }
+    this.bodyYellowHaloMesh = null;
   }
 
   private clearSurfaceCraftGroup(): void {
@@ -1506,7 +1633,9 @@ export class CrochetScene3D {
       hasCraftOrPreview &&
       Boolean(this.graph) &&
       this.latestPos.length >= (this.graph?.nodes.length ?? 0) * 3 &&
-      (this.renderStyle === "yarn" || this.renderStyle === "follow") &&
+      (this.renderStyle === "yarn" ||
+        this.renderStyle === "knit-mesh" ||
+        this.renderStyle === "follow") &&
       this.growthStitchCount === undefined &&
       this.activeRoundLimit >= totalR;
 
@@ -1517,7 +1646,8 @@ export class CrochetScene3D {
 
     if (this.surfaceCraftDirty || !this.surfaceCraftGroup) {
       this.clearSurfaceCraftGroup();
-      const opts: SurfaceCraftBuildOptions = {};
+      const bodyThickness = computeLayerThicknessProfile(this.yarnPlumpness).body;
+      const opts: SurfaceCraftBuildOptions = { hostSlabRadius: bodyThickness };
       if (this.interactMode === "embroidery") {
         opts.pendingPoints = this.pendingEmbroideryPoints;
         opts.pendingColor = this.embroideryTool.color;
@@ -1642,6 +1772,12 @@ export class CrochetScene3D {
         this.selectedStitch && this.selectedStitch.partId !== "body"
           ? this.selectedStitch
           : null;
+      const accessoryRenderMode: AccessoryRenderMode =
+        this.renderStyle === "skeleton"
+          ? "skeleton"
+          : this.renderStyle === "knit-mesh"
+          ? "knit-mesh"
+          : "yarn";
       this.assemblyGroup = buildSnowmanAssemblySceneGroup(
         this.compiledAccessories,
         this.visibleAccessoryIds,
@@ -1659,10 +1795,18 @@ export class CrochetScene3D {
         accStitchSel ? accStitchSel.nodeId : -1,
         this.latestPos,
         this.graph!,
-        this.renderStyle === "skeleton"
+        {
+          renderMode: accessoryRenderMode,
+          showYellowHalo: this.renderStyle === "skeleton" && this.showYellowHalo,
+          yarnPlumpness: this.yarnPlumpness,
+          selectedStitch: accStitchSel
+            ? { partId: accStitchSel.partId, nodeId: accStitchSel.nodeId }
+            : null
+        }
       );
       this.scene.add(this.assemblyGroup);
       this.lastLandmarks = lm;
+      this.lastBuiltHoodPos = this.latestHoodPos ? new Float32Array(this.latestHoodPos) : null;
       this.assemblyDirty = false;
       this.syncSelectionBox();
       this.syncGizmoPivot();
@@ -1874,10 +2018,18 @@ export class CrochetScene3D {
       return a.round === b.round && a.indexInRound === b.indexInRound;
     };
 
+    const getVisibleBodyPickTargets = (): THREE.Object3D[] => {
+      if (!this.bodyVisible) return [];
+      if (this.renderStyle === "knit-mesh") {
+        return this.bodyKnitMesh && this.bodyKnitMesh.visible ? [this.bodyKnitMesh] : [];
+      }
+      return Array.from(this.instancedMeshes.values()).filter((m) => m.visible);
+    };
+
     const pickFrontStitchHole = (): StitchHoleRef | null => {
       if (!this.graph || this.latestPos.length < this.graph.nodes.length * 3) return null;
       this.raycaster.setFromCamera(this.pointer, this.camera);
-      const bodyMeshes = Array.from(this.instancedMeshes.values()).filter((m) => m.visible);
+      const bodyMeshes = getVisibleBodyPickTargets();
       const hits = this.raycaster.intersectObjects(bodyMeshes, false);
       const nodes = this.graph.nodes;
       if (hits.length > 0) {
@@ -1912,7 +2064,7 @@ export class CrochetScene3D {
       const id = this.selectedPartId;
       const { baseId, side } = parsePartId(id);
       this.raycaster.setFromCamera(this.pointer, this.camera);
-      const targets: THREE.Object3D[] = Array.from(this.instancedMeshes.values()).filter((m) => m.visible);
+      const targets: THREE.Object3D[] = getVisibleBodyPickTargets();
       if ((baseId === "goggles" || baseId === "earmuffs") && this.assemblyGroup) {
         const hoodObj = this.assemblyGroup.children.find((c) => c.userData?.partId === "hood");
         if (hoodObj) targets.push(hoodObj);
@@ -1968,7 +2120,7 @@ export class CrochetScene3D {
       }
       let bestBodyDist = Infinity;
       if (this.bodyVisible && this.graph && this.renderStyle !== "skeleton") {
-        const bodyMeshes = Array.from(this.instancedMeshes.values()).filter((m) => m.visible);
+        const bodyMeshes = getVisibleBodyPickTargets();
         const bodyHits = this.raycaster.intersectObjects(bodyMeshes, false);
         if (bodyHits.length > 0) {
           bestBodyDist = bodyHits[0].distance;
@@ -2220,34 +2372,54 @@ export class CrochetScene3D {
               } else if (foundPartId !== accPartId || h.distance > bestAccDist + 0.65) {
                 break;
               }
-              if (
-                accStitchPartId === null &&
-                typeof h.object.userData?.stitchPartId === "string" &&
-                typeof h.instanceId === "number" &&
-                h.instanceId >= 0
-              ) {
-                accStitchPartId = h.object.userData.stitchPartId as string;
-                accStitchNodeId = h.instanceId;
-                break;
+              if (accStitchPartId === null && typeof h.object.userData?.stitchPartId === "string") {
+                if (typeof h.instanceId === "number" && h.instanceId >= 0) {
+                  accStitchPartId = h.object.userData.stitchPartId as string;
+                  accStitchNodeId = h.instanceId;
+                  break;
+                }
+                const triMap = h.object.userData?.triToNodeId as Int32Array | undefined;
+                if (
+                  triMap &&
+                  typeof h.faceIndex === "number" &&
+                  h.faceIndex >= 0 &&
+                  h.faceIndex < triMap.length &&
+                  triMap[h.faceIndex] >= 0
+                ) {
+                  accStitchPartId = h.object.userData.stitchPartId as string;
+                  accStitchNodeId = triMap[h.faceIndex];
+                  break;
+                }
               }
             }
           }
 
-          // 2. Closest visible body stitch hit via InstancedMesh hit.instanceId
+          // 2. Closest visible body stitch hit (InstancedMesh instanceId OR Mode A knit-mesh triToNodeId)
           let bestBodyDist = Infinity;
           let bodyNodeId = -1;
           if (this.bodyVisible && this.graph && this.renderStyle !== "skeleton") {
-            const bodyMeshes = Array.from(this.instancedMeshes.values()).filter((m) => m.visible);
+            const bodyMeshes = getVisibleBodyPickTargets();
             const bodyHits = this.raycaster.intersectObjects(bodyMeshes, false);
             const maxVis = this.growthStitchCount ?? this.graph.nodes.length;
             for (const h of bodyHits) {
-              if (typeof h.instanceId !== "number" || h.instanceId < 0) continue;
               let mappedId = -1;
-              for (const [arch, mesh] of this.instancedMeshes.entries()) {
-                if (mesh === h.object) {
-                  const arr = this.instanceToNode.get(arch);
-                  if (arr && h.instanceId < arr.length) mappedId = arr[h.instanceId];
-                  break;
+              if (this.renderStyle === "knit-mesh" && h.object === this.bodyKnitMesh) {
+                const triMap = h.object.userData?.triToNodeId as Int32Array | undefined;
+                if (
+                  triMap &&
+                  typeof h.faceIndex === "number" &&
+                  h.faceIndex >= 0 &&
+                  h.faceIndex < triMap.length
+                ) {
+                  mappedId = triMap[h.faceIndex];
+                }
+              } else if (typeof h.instanceId === "number" && h.instanceId >= 0) {
+                for (const [arch, mesh] of this.instancedMeshes.entries()) {
+                  if (mesh === h.object) {
+                    const arr = this.instanceToNode.get(arch);
+                    if (arr && h.instanceId < arr.length) mappedId = arr[h.instanceId];
+                    break;
+                  }
                 }
               }
               if (mappedId >= 0) {

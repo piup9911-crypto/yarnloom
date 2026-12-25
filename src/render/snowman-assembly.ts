@@ -4,6 +4,11 @@ import { buildTopology } from "../core/topology";
 import type { PartTransform, PatternPart, TopologyGraph, YarnStyle } from "../core/types";
 import { validateParsedPattern } from "../core/validator";
 import {
+  buildClothVoxelSDF,
+  computePartYarnSlab,
+  type VoxelSDF
+} from "../physics/cloth-world";
+import {
   buildCollisionShell,
   type CollisionShell,
   type ShellLayerInput
@@ -17,10 +22,10 @@ import {
 } from "../physics/scarf-arms-physics";
 import { YarnPhysicsSolver } from "../physics/solver";
 import {
-  buildContinuousKnitSurface,
   buildYellowHaloShellMesh,
   computeLayerThicknessProfile
 } from "./knit-surface-mesh";
+import { buildSolidKnitClothMesh } from "./solid-knit-cloth";
 import { createStitchGeometryLibrary, type StitchGeometryLibrary } from "./stitch-geometry";
 
 export type { AccessoryRenderMode };
@@ -529,12 +534,12 @@ function buildAviatorHoodGroup(
 
   if (renderMode === "knit-mesh") {
     const posArr = useLivePhysics && liveHoodPos ? liveHoodPos : packNodePositions(nodePos);
-    const knitMesh = buildContinuousKnitSurface({
+    const knitMesh = buildSolidKnitClothMesh({
       graph,
       positions: posArr,
       yarnStyle,
       slabRadius,
-      surfaceOffset: 0.85 * slabRadius,
+      doubleSidedSolid: true,
       firstPartialRound,
       closeTopCap: true,
       closeBottomCap: false,
@@ -990,14 +995,14 @@ function buildCrochetedCarrotNoseGroup(
   }
 
   if (renderMode === "knit-mesh") {
-    const knitMesh = buildContinuousKnitSurface({
+    const knitMesh = buildSolidKnitClothMesh({
       graph,
       positions: packNodePositions(nodePos),
       yarnStyle,
       slabRadius: localNoseSlab,
-      surfaceOffset: 0.85 * localNoseSlab,
+      doubleSidedSolid: false,
       closeTopCap: true,
-      closeBottomCap: false,
+      closeBottomCap: true,
       selectedRound: effectiveHighlightRound,
       selectedStitchIndex: highlightStitchIndex,
       partId: part.id,
@@ -1151,7 +1156,8 @@ function buildCrochetedGoggleLens(
     const rg = graph.roundRanges[r];
     const rx = r < ovalA.length ? ovalA[r] : 1.18 + (r - 1) * 0.42;
     const ry = r < ovalB.length ? ovalB[r] : 0.84 + (r - 1) * 0.34;
-    const z = r === 0 ? 0.14 : 0.18;
+    // Anchor lens back strictly at z ≈ 0 so it seats flush on the hood brow with zero floating gap!
+    const z = r === 0 ? 0.03 : 0.01;
     for (let k = 0; k < rg.count; k++) {
       const theta = (k / rg.count) * Math.PI * 2;
       nodePos[rg.start + k] = new THREE.Vector3(Math.cos(theta) * rx, Math.sin(theta) * ry, z);
@@ -1180,12 +1186,12 @@ function buildCrochetedGoggleLens(
   }
 
   if (renderMode === "knit-mesh") {
-    const knitMesh = buildContinuousKnitSurface({
+    const knitMesh = buildSolidKnitClothMesh({
       graph,
       positions: packNodePositions(nodePos),
       yarnStyle,
       slabRadius: localGogSlab,
-      surfaceOffset: 0.85 * localGogSlab,
+      doubleSidedSolid: true,
       closeTopCap: true,
       closeBottomCap: false,
       selectedRound: effectiveHighlightRound,
@@ -1212,7 +1218,7 @@ function buildCrochetedGoggleLens(
   mesh.castShadow = true;
   mesh.receiveShadow = true;
 
-  const centerPt = new THREE.Vector3(0, 0, 0.10);
+  const centerPt = new THREE.Vector3(0, 0, 0.02);
   const tmpT = new THREE.Vector3();
   const tmpU = new THREE.Vector3();
   const tmpN = new THREE.Vector3();
@@ -1320,12 +1326,14 @@ function buildCrochetedEarmuffCup(
   const totalR = graph.roundRanges.length;
   if (nodes.length === 0 || totalR === 0) return group;
 
-  // Local +Z faces outward from the ear; R1 hugs tightly around the magic ring center (zero hole!)
+  // Local +Z faces outward from the ear; outer R2 rim sits strictly at z = 0.00 (ZERO floating offset!)
+  // Real R1: 6X, R2: 6V earmuff is a flat-to-gently-domed 2-round crocheted disc with NO cotton stuffing!
   const roundRadii: number[] = [];
   const roundZs: number[] = [];
+  const maxRIdx = Math.max(1, totalR - 1);
   for (let r = 0; r < totalR; r++) {
-    const rad = r === 0 ? 0.54 : 0.54 + r * 0.64;
-    const z = Math.max(0.05, 0.56 - r * 0.28);
+    const rad = r === 0 ? 0.52 : 0.52 + r * 0.62;
+    const z = ((maxRIdx - r) / maxRIdx) * 0.16;
     roundRadii.push(rad);
     roundZs.push(z);
   }
@@ -1363,12 +1371,12 @@ function buildCrochetedEarmuffCup(
   }
 
   if (renderMode === "knit-mesh") {
-    const knitMesh = buildContinuousKnitSurface({
+    const knitMesh = buildSolidKnitClothMesh({
       graph,
       positions: packNodePositions(nodePos),
       yarnStyle,
       slabRadius: localEarSlab,
-      surfaceOffset: 0.85 * localEarSlab,
+      doubleSidedSolid: true,
       closeTopCap: true,
       closeBottomCap: false,
       selectedRound: effectiveHighlightRound,
@@ -1395,7 +1403,7 @@ function buildCrochetedEarmuffCup(
   mesh.castShadow = true;
   mesh.receiveShadow = true;
 
-  const apex = new THREE.Vector3(0, 0, 0.68);
+  const apex = new THREE.Vector3(0, 0, 0.22);
   const tmpT = new THREE.Vector3();
   const tmpU = new THREE.Vector3();
   const tmpN = new THREE.Vector3();
@@ -1470,14 +1478,7 @@ function buildCrochetedEarmuffCup(
   mesh.computeBoundingSphere();
   group.add(mesh);
 
-  // Soft yarn-textured inner pad tucked strictly INSIDE the crocheted cup (back z = +0.013 > 0, NEVER pokes behind R2 rim!)
-  const padMat = yarnMaterial.clone();
-  padMat.color.set(part.baseColor);
-  const pad = new THREE.Mesh(new THREE.SphereGeometry(0.76, 14, 10), padMat);
-  pad.scale.set(1.0, 1.0, 0.22);
-  pad.position.z = 0.18;
-  group.add(pad);
-
+  // No fake cotton sphere inside a flat 2-round crocheted earmuff!
   return group;
 }
 
@@ -1746,6 +1747,8 @@ export function buildSnowmanAssemblySceneGroup(
 
   let bodyShell: CollisionShell | undefined;
   let dressedShell: CollisionShell | undefined;
+  let bodySdf: VoxelSDF | null = null;
+  let dressedSdf: VoxelSDF | null = null;
   if (liveBodyGraph && liveBodyPos && liveBodyPos.length >= liveBodyGraph.nodes.length * 3) {
     const bodyLayer: ShellLayerInput = {
       label: "body",
@@ -1754,14 +1757,25 @@ export function buildSnowmanAssemblySceneGroup(
       outerThickness: bodyYarnOut,
       closedEndCaps: true
     };
-    bodyShell = buildCollisionShell([bodyLayer]);
+    bodySdf = buildClothVoxelSDF([bodyLayer]);
+    bodyShell = bodySdf?.shell ?? buildCollisionShell([bodyLayer]);
     if (
       hoodVisibleGlobal &&
       hoodCompiled &&
       liveHoodPos &&
       liveHoodPos.length >= hoodCompiled.graph.nodes.length * 3
     ) {
-      dressedShell = buildCollisionShell([
+      dressedSdf = buildClothVoxelSDF([
+        bodyLayer,
+        {
+          label: "hood",
+          graph: hoodCompiled.graph,
+          positions: liveHoodPos,
+          outerThickness: hoodYarnOut,
+          closedEndCaps: false
+        }
+      ]);
+      dressedShell = dressedSdf?.shell ?? buildCollisionShell([
         bodyLayer,
         {
           label: "hood",
@@ -1772,6 +1786,7 @@ export function buildSnowmanAssemblySceneGroup(
         }
       ]);
     } else {
+      dressedSdf = bodySdf;
       dressedShell = bodyShell;
     }
   }
@@ -1830,6 +1845,7 @@ export function buildSnowmanAssemblySceneGroup(
         const sc = Math.max(0.55, Math.min(1.6, tf.scale || 1));
         const partHi = resolveHighlight(cp.part.id);
         const partStitchHi = resolveHighlightStitch(cp.part.id);
+        const noseSlab = Math.min(profile.nose, computePartYarnSlab(cp.part.yarnScale, yarnPlumpness)) * sc;
         const noseGroup = buildCrochetedCarrotNoseGroup(
           cp,
           geomLib,
@@ -1839,12 +1855,12 @@ export function buildSnowmanAssemblySceneGroup(
           partStitchHi,
           renderMode,
           showYellowHalo,
-          profile.nose * sc,
+          noseSlab,
           sc
         );
         const noseDir = new THREE.Vector3(0, -0.08, 1).normalize();
         const approxNosePos = hc.clone().addScaledVector(noseDir, hr + bodyYarnOut + 0.16);
-        const seat = bodyShell?.seatRigidPart(approxNosePos, 0.04, 0.02);
+        const seat = bodySdf?.seatFlush(approxNosePos, 0.03) ?? bodyShell?.seatRigidPart(approxNosePos, 0.02, 0.04);
         if (seat) {
           noseGroup.position.set(
             seat.position.x + tf.offsetX,
@@ -1884,9 +1900,11 @@ export function buildSnowmanAssemblySceneGroup(
           const approxR = hr + (hoodVisible ? 0.42 + hoodYarnOut : bodyYarnOut) + 0.25;
           const approxL = new THREE.Vector3(hc.x - approxR, earBaseY, earBaseZ);
           const approxRVec = new THREE.Vector3(hc.x + approxR, earBaseY, earBaseZ);
-          // Seat R2 crochet rim flush onto curved hood/head skin (`childBackThickness = 0.04, pressEps = 0.06`)
-          const seatL = dressedShell.seatRigidPart(approxL, 0.04, 0.06);
-          const seatR = dressedShell.seatRigidPart(approxRVec, 0.04, 0.06);
+          // Account for double-sided cloth back-face thickness in knit-mesh mode so the earmuff back
+          // kisses the hood's outer cotton cleanly instead of slicing halfway behind the hood!
+          const earEmbed = renderMode === "knit-mesh" ? -0.58 * profile.earmuff : -0.01;
+          const seatL = dressedSdf?.seatFlush(approxL, earEmbed) ?? dressedShell.seatRigidPart(approxL, Math.max(0.02, -earEmbed), 0.01);
+          const seatR = dressedSdf?.seatFlush(approxRVec, earEmbed) ?? dressedShell.seatRigidPart(approxRVec, Math.max(0.02, -earEmbed), 0.01);
           if (seatL && seatR) {
             earMountHalfX =
               0.5 * (Math.abs(seatL.position.x - hc.x) + Math.abs(seatR.position.x - hc.x));
@@ -1994,8 +2012,9 @@ export function buildSnowmanAssemblySceneGroup(
           const probeBump = (hoodVisible ? hoodYarnOut : bodyYarnOut) + 0.35;
           const approxL = baseL.pos.clone().addScaledVector(baseL.normal, probeBump);
           const approxR = baseR.pos.clone().addScaledVector(baseR.normal, probeBump);
-          const seatL = dressedShell.seatRigidPart(approxL, 0.08, 0.02);
-          const seatR = dressedShell.seatRigidPart(approxR, 0.08, 0.02);
+          const gogEmbed = renderMode === "knit-mesh" ? -0.56 * profile.goggle : 0.01;
+          const seatL = dressedSdf?.seatFlush(approxL, gogEmbed) ?? dressedShell.seatRigidPart(approxL, Math.max(0.02, -gogEmbed), 0.02);
+          const seatR = dressedSdf?.seatFlush(approxR, gogEmbed) ?? dressedShell.seatRigidPart(approxR, Math.max(0.02, -gogEmbed), 0.02);
           if (seatL && seatR) {
             shellGogHalfX =
               0.5 * (Math.abs(seatL.position.x - hc.x) + Math.abs(seatR.position.x - hc.x));

@@ -7,6 +7,7 @@ import {
 } from "../render/knit-surface-mesh";
 import type { SnowmanLandmarks } from "../render/snowman-assembly";
 import type { StitchGeometryLibrary } from "../render/stitch-geometry";
+import { computeSoftLayerContact } from "./cloth-world";
 import type { CollisionShell } from "./collision-shell";
 
 export type AccessoryRenderMode = "yarn" | "knit-mesh" | "skeleton";
@@ -1140,13 +1141,13 @@ export function solveNeckScarfPhysics(
   const nr = landmarks.neckRadius;
   const br = landmarks.bellyRadius;
 
-  // Red-Core + Yellow-Halo Separation Law:
-  // `dressedShell` already sits at `Red_parent + R_parent` (`profile.body` / `profile.hood`),
-  // so clearing `dressedShell` by `tScarf = (profile.scarf + 0.03) * sc` with `pressEps = 0.02`
-  // guarantees `dist(Red_parent, Red_scarf) >= R_parent + R_scarf - 0.02` across all 3 band heights!
-  const tScarf = (profile.scarf + 0.03) * sc;
-  const tTail = (profile.scarf + 0.02) * sc;
-  const bandHalfH = Math.max(0.25, 0.28 * sc);
+  // v2 Unified Soft-Wool-Nesting Separation Law:
+  // `dressedShell` sits at `Red_parent + R_parent`; real knitted scarf wool gently nests ~26%
+  // into the hood/neck outer fuzz so it wraps snugly with ZERO bloated floating air ring!
+  const scarfContact = computeSoftLayerContact(profile.hood, profile.scarf, 0.26);
+  const tScarf = Math.max(0.12, scarfContact.childOffsetFromOuterSkin + 0.05) * sc;
+  const tTail = Math.max(0.11, scarfContact.childOffsetFromOuterSkin + 0.04) * sc;
+  const bandHalfH = Math.max(0.22, 0.24 * sc);
   const dMinCollar = Math.max(0.28, scarfSlab + 0.06) * sc;
   const dMinHoodCollar = Math.max(0.42, profile.hood + profile.scarf - 0.02) * sc;
   const dMinTail = Math.max(0.22, scarfSlab) * sc;
@@ -1291,9 +1292,9 @@ export function solveNeckScarfPhysics(
           nearTop ? nearTop.signedDist : Infinity,
           nearBot ? nearBot.signedDist : Infinity
         );
-        if (nearMid && minBandDist > tScarf + 0.18) {
+        if (nearMid && minBandDist > tScarf + 0.03) {
           const excess = Math.min(1.5, minBandDist - tScarf);
-          const pull = excess * 11.0 * cDt2;
+          const pull = excess * 15.0 * cDt2;
           hugX = -nearMid.normal.x * pull;
           hugY = -nearMid.normal.y * pull * 0.30;
           hugZ = -nearMid.normal.z * pull;
@@ -1530,9 +1531,9 @@ export function solveNeckScarfPhysics(
         if (refreshTailHug) {
           // Gentle surface-hugging pull ONLY when a tail node floats far above the real shell (`signedDist > tTail + 0.14`)
           const near = dressedShell.queryNearest(p);
-          if (near && near.signedDist > tTail + 0.14) {
+          if (near && near.signedDist > tTail + 0.03) {
             const excess = Math.min(1.6, near.signedDist - tTail);
-            const pull = excess * 10.5 * tDt2;
+            const pull = excess * 14.0 * tDt2;
             tailHugCache[i * 3] = -near.normal.x * pull;
             tailHugCache[i * 3 + 1] = -near.normal.y * pull * 0.45;
             tailHugCache[i * 3 + 2] = -near.normal.z * pull;

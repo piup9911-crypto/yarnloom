@@ -41,6 +41,8 @@ export interface SurfaceCraftBuildOptions {
   pendingSymmetric?: boolean;
   hoverHole?: StitchHoleRef | null;
   brushPreview?: BlushBrushPreview | null;
+  /** Live outer half-thickness of the host crochet layer so embroidery & blush hug dynamically */
+  hostSlabRadius?: number;
 }
 
 export const EMBROIDERY_COLORS: Array<{ hex: string; nameZh: string; nameEn: string }> = [
@@ -868,7 +870,9 @@ function buildCurvedConformalRingGeometry(
 function buildEmbroideryCurvePoints(
   graph: TopologyGraph,
   positions: Float32Array<ArrayBufferLike>,
-  holes: StitchHoleRef[]
+  holes: StitchHoleRef[],
+  hostSlabRadius = 0.28,
+  threadRadius = 0.14
 ): THREE.Vector3[] {
   const resolved: Array<{ pos: THREE.Vector3; normal: THREE.Vector3; id: number }> = [];
   for (const hole of holes) {
@@ -899,14 +903,17 @@ function buildEmbroideryCurvePoints(
     const segLen = a.pos.distanceTo(b.pos);
     if (segLen < 1e-4) continue;
 
-    // Entry & exit tuck cleanly into the stitch holes (+0.16); intermediate couched holes stay proud (+0.34)
-    const startLift = i === 0 ? 0.16 : 0.34;
-    const endLift = i === count - 2 ? 0.16 : 0.34;
+    // Dynamic yarn-thickness contact lift: entry/exit tuck snugly into host stitch holes,
+    // mid-span rests flush on host outer wool fuzz (`hostSlabRadius + threadRadius * 0.28`) with zero wire arch!
+    const holeTuck = Math.max(0.08, hostSlabRadius * 0.45);
+    const proudSeat = hostSlabRadius + threadRadius * 0.24;
+    const startLift = i === 0 ? holeTuck : proudSeat;
+    const endLift = i === count - 2 ? holeTuck : proudSeat;
 
-    // Exact spherical chord-sag compensation so stitches arching across curved faces never sink inside
+    // Exact spherical chord-sag compensation so stitches arching across curved faces stay flush
     const dotN = Math.max(-1, Math.min(1, a.normal.dot(b.normal)));
     const angle = Math.acos(dotN);
-    const chordBulge = Math.min(0.85, 0.5 * segLen * Math.tan(0.25 * angle));
+    const chordBulge = Math.min(0.65, 0.5 * segLen * Math.tan(0.25 * angle));
 
     const pStart = a.pos.clone().addScaledVector(a.normal, startLift);
     pushUnique(pStart);
@@ -918,9 +925,9 @@ function buildEmbroideryCurvePoints(
     const nQ1 = a.normal.clone().lerp(nMid, 0.5).normalize();
     const nQ3 = nMid.clone().lerp(b.normal, 0.5).normalize();
 
-    const liftQ1 = 0.38 + chordBulge * 0.72;
-    const liftMid = 0.44 + chordBulge;
-    const liftQ3 = 0.38 + chordBulge * 0.72;
+    const liftQ1 = proudSeat * 0.96 + chordBulge * 0.68;
+    const liftMid = proudSeat + 0.03 + chordBulge * 0.92;
+    const liftQ3 = proudSeat * 0.96 + chordBulge * 0.68;
 
     pushUnique(a.pos.clone().lerp(b.pos, 0.25).addScaledVector(nQ1, liftQ1));
     pushUnique(a.pos.clone().lerp(b.pos, 0.50).addScaledVector(nMid, liftMid));
@@ -944,7 +951,7 @@ function createYarnTubeMesh(
   const curve = new THREE.CatmullRomCurve3(curvePts, false, "centripetal", 0.5);
   const arcLen = Math.max(0.2, curve.getLength());
   const tubularSegs = Math.max(14, Math.min(72, Math.round(arcLen * 12)));
-  const geom = new THREE.TubeGeometry(curve, tubularSegs, radius, 8, false);
+  const geom = new THREE.TubeGeometry(curve, tubularSegs, radius, 12, false);
   const uv = geom.getAttribute("uv") as THREE.BufferAttribute;
   for (let i = 0; i < uv.count; i++) {
     uv.setX(i, uv.getX(i) * arcLen * 0.95);
@@ -987,13 +994,15 @@ export function buildSurfaceCraftSceneGroup(
     return mat;
   };
 
+  const hostSlab = Math.max(0.14, opts?.hostSlabRadius ?? 0.28);
+
   // --- 1. Stitch-Hole Embroidery Strokes ---
   for (const stroke of state.embroidery) {
     if (!stroke.points || stroke.points.length < 2) continue;
-    const radius = stroke.plies === 4 ? 0.175 : 0.115;
+    const radius = stroke.plies === 4 ? 0.16 : 0.105;
     const mat = getStrokeYarnMat(stroke.color);
 
-    const primaryPts = buildEmbroideryCurvePoints(graph, positions, stroke.points);
+    const primaryPts = buildEmbroideryCurvePoints(graph, positions, stroke.points, hostSlab, radius);
     const primaryMesh = createYarnTubeMesh(primaryPts, radius, mat, true);
     if (primaryMesh) {
       primaryMesh.userData.craftKind = "embroidery";
@@ -1004,7 +1013,7 @@ export function buildSurfaceCraftSceneGroup(
     if (stroke.symmetric) {
       const mirroredHoles = stroke.points.map((pt) => mirrorStitchHole(graph, positions, pt));
       if (!strokeSequencesEquivalent(stroke.points, mirroredHoles)) {
-        const mirrorPts = buildEmbroideryCurvePoints(graph, positions, mirroredHoles);
+        const mirrorPts = buildEmbroideryCurvePoints(graph, positions, mirroredHoles, hostSlab, radius);
         const mirrorMesh = createYarnTubeMesh(mirrorPts, radius, mat, true);
         if (mirrorMesh) {
           mirrorMesh.userData.craftKind = "embroidery";
@@ -1048,7 +1057,7 @@ export function buildSurfaceCraftSceneGroup(
       });
 
       const patch = new THREE.Mesh(geom, mat);
-      patch.position.copy(origin).addScaledVector(normal, 0.34);
+      patch.position.copy(origin).addScaledVector(normal, hostSlab + 0.04);
       patch.quaternion.setFromRotationMatrix(matrix);
       patch.renderOrder = 2;
       patch.castShadow = false;

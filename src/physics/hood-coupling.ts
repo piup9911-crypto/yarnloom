@@ -532,6 +532,14 @@ export class CoupledOpenHoodCloth {
     }
   }
 
+  /** Smoothly damps residual sub-millimeter contact tremor during final static settle */
+  public dampMicroTremor(blend = 0.45): void {
+    if (!this.isActive()) return;
+    for (let i = 0; i < this.pos.length; i++) {
+      this.prevPos[i] += (this.pos[i] - this.prevPos[i]) * blend;
+    }
+  }
+
   /**
    * Executes one coupled XPBD cloth + two-way `dMin` clearance contact substep between
    * the open-front aviator hood (`this.pos`) and the live stuffed snowman head (`bodyPos`).
@@ -709,8 +717,8 @@ export class CoupledOpenHoodCloth {
         c0x += dx01 * centerK; c0y += dy01 * centerK; c0z += dz01 * centerK;
       }
 
-      // Apply gentle wool-seating anchor across R1..R3 together so tilt stays put without skewing R1 relative to R2!
-      const pullK = fastInit ? 0.14 : 0.04;
+      // Apply gentle wool-seating anchor across R1..R3 together so tilt stays put without acting like a rigid helmet!
+      const pullK = fastInit ? 0.10 : 0.02;
       const dxC = (targetCrownX - c0x) * pullK;
       const dyC = (targetCrownY - c0y) * pullK;
       const dzC = (targetCrownZ - c0z) * pullK;
@@ -827,10 +835,10 @@ export class CoupledOpenHoodCloth {
         sumClear += postClear;
         if (postClear < minClear) minClear = postClear;
       } else {
-        // OPEN-HOOD CONFORMING DRAPE: since R6..R12 is unclosed (open at face/chin), cotton fabric
-        // rests softly right against the curved head contour rather than puffing away in mid-air!
-        if (gap > 0.10) {
-          const hug = (gap - 0.08) * (fastInit ? 0.34 : 0.16);
+        // OPEN-HOOD CONFORMING DRAPE (v2): zero floating air-gap deadzone — soft knitted hood
+        // hugs smoothly down onto the curved stuffed head contour instead of hovering like a helmet!
+        if (gap > 0.015) {
+          const hug = (gap - 0.01) * (fastInit ? 0.42 : 0.26);
           pos[o] -= nx * hug;
           pos[o + 1] -= ny * hug;
           pos[o + 2] -= nz * hug;

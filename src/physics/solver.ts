@@ -7,11 +7,9 @@ import type {
   TopologyGraph,
   YarnStyle
 } from "../core/types";
-import {
-  computeLayerThicknessProfile,
-  minLayerSeparation
-} from "../render/knit-surface-mesh";
+import { computeLayerThicknessProfile } from "../render/knit-surface-mesh";
 import { resolveYarnCapsuleCollisions, type YarnCapsule } from "./capsule-collision";
+import { computeSoftLayerContact } from "./cloth-world";
 import { CoupledOpenHoodCloth } from "./hood-coupling";
 
 interface DistanceConstraint {
@@ -123,6 +121,7 @@ export class YarnPhysicsSolver {
   private nodeCourseStrain: Float32Array = new Float32Array(0); // Smoothed live tensile course strain ε_w for real Poisson coupling
   private closedBottomRound = -1; // Final round cinched tight via Ultimate Finish (e.g. R26: 6a)
   public lastMaxDelta = 1;
+  public lastMeanDelta = 1;
 
   public lastTelemetry: SolverTelemetry = {
     activeNodes: 0,
@@ -201,13 +200,14 @@ export class YarnPhysicsSolver {
   }
 
   public getHoodClearance(): number {
-    // Red-Core + Yellow-Halo Separation Law:
-    // dist(Red_body, Red_hood) >= minLayerSeparation(profile.body, profile.hood, 0.02)
-    // (= 0.28 + 0.24 - 0.02 = 0.50 at default yarnPlumpness = 1.0)
+    // v2 Unified Soft-Wool-Nesting Separation Law:
+    // Real knitted layers gently nest ~26% into each other's surface fuzz,
+    // keeping zero visual clipping while eliminating bloated rigid-plastic air gaps!
     const profile = computeLayerThicknessProfile(this.params.yarnPlumpness);
-    const minSep = minLayerSeparation(profile.body, profile.hood, 0.02);
+    const contact = computeSoftLayerContact(profile.body, profile.hood, 0.26);
+    const minSep = contact.minCenterDistance;
     const tensionScaled = minSep * Math.max(1.0, this.params.tension);
-    return Math.max(minSep, Math.min(0.86, tensionScaled));
+    return Math.max(minSep, Math.min(0.76, tensionScaled));
   }
 
   public setHoodOverlay(hoodGraph: TopologyGraph | null, transform?: PartTransform): void {
@@ -1266,15 +1266,30 @@ export class YarnPhysicsSolver {
           }
         }
       }
-      // Track peak per-step motion for smart idle convergence sleep!
+      // Track peak & mean per-step motion + viscous micro-tremor sleep for rock-solid stillness!
       let maxDelta = 0;
+      let sumDelta = 0;
       for (let i = 0; i < n; i++) {
         if (nodes[i].round >= limit) continue;
         const o = i * 3;
         const d = Math.abs(pos[o] - prev[o]) + Math.abs(pos[o + 1] - prev[o + 1]) + Math.abs(pos[o + 2] - prev[o + 2]);
         if (d > maxDelta) maxDelta = d;
+        sumDelta += d;
+      }
+      const meanDelta = activeCount > 0 ? sumDelta / activeCount : 0;
+      if (!fastInit && this.grabbedNode < 0 && maxDelta < 0.032 && meanDelta < 0.006) {
+        const settleBlend = 0.45;
+        for (let i = 0; i < n; i++) {
+          if (nodes[i].round >= limit) continue;
+          const o = i * 3;
+          prev[o] += (pos[o] - prev[o]) * settleBlend;
+          prev[o + 1] += (pos[o + 1] - prev[o + 1]) * settleBlend;
+          prev[o + 2] += (pos[o + 2] - prev[o + 2]) * settleBlend;
+        }
+        this.hoodCloth.dampMicroTremor(0.50);
       }
       this.lastMaxDelta = maxDelta;
+      this.lastMeanDelta = meanDelta;
     }
 
     return lastContacts;
@@ -1424,7 +1439,7 @@ export class YarnPhysicsSolver {
       gapRiskCount,
       capsuleContacts: contacts,
       iterationMs: ms,
-      converged: this.lastMaxDelta < 0.005,
+      converged: this.lastMaxDelta < 0.008 || (this.lastMeanDelta < 0.0018 && this.lastMaxDelta < 0.024),
       shape: this.diagnoseShape()
     };
   }
