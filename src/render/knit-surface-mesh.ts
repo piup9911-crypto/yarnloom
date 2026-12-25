@@ -921,6 +921,21 @@ function buildTopologyShellData(
     const prev = alignedRounds[r];
     const nextRaw = activeRounds[r + 1];
 
+    // Never bridge an air-gap strip into a disjoint branch start (e.g. Ear 1 base -> Ear 2 tip)!
+    if (graph.rounds[nextRaw.roundIndex]?.branch?.isBranchStart) {
+      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: nextRaw.verts, isOpen: nextRaw.isOpen });
+      continue;
+    }
+
+    const joinParents = graph.joinOrderedParents?.[nextRaw.roundIndex];
+    if (joinParents && joinParents.length >= 3 && !nextRaw.isOpen) {
+      const { bAligned, aSeq, bSeq } = alignClosedToClosed(positions, joinParents, nextRaw.verts);
+      bands.push({ kind: "closed", aSeq, bSeq });
+      appendBaseStripTris(positions, aSeq, bSeq, baseTris);
+      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: bAligned, isOpen: false });
+      continue;
+    }
+
     if (!prev.isOpen && !nextRaw.isOpen) {
       const { bAligned, aSeq, bSeq } = alignClosedToClosed(positions, prev.verts, nextRaw.verts);
       bands.push({ kind: "closed", aSeq, bSeq });
@@ -1006,12 +1021,21 @@ function buildTopologyShellData(
   let botCapRing: number[] | null = null;
 
   if (shouldCloseTop) {
-    topCapCenterIdx = nodeCount + extraVertCoords.length / 3;
-    topCapRing = firstRound.verts;
-    const [cx, cy, cz] = computeRingCentroid(topCapRing);
-    extraVertCoords.push(cx, cy, cz);
-    for (let k = 0; k < topCapRing.length; k++) {
-      baseTris.push(topCapCenterIdx, topCapRing[(k + 1) % topCapRing.length], topCapRing[k]);
+    // Seal R0 AND every parallel branch start (e.g. both twin bunny ear tips!)
+    for (let idx = 0; idx < alignedRounds.length; idx++) {
+      const rd = alignedRounds[idx];
+      if (idx !== 0 && !graph.rounds[rd.roundIndex]?.branch?.isBranchStart) continue;
+      if (rd.isOpen || rd.verts.length < 3) continue;
+      const centerIdx = nodeCount + extraVertCoords.length / 3;
+      if (idx === 0) {
+        topCapCenterIdx = centerIdx;
+        topCapRing = rd.verts;
+      }
+      const [cx, cy, cz] = computeRingCentroid(rd.verts);
+      extraVertCoords.push(cx, cy, cz);
+      for (let k = 0; k < rd.verts.length; k++) {
+        baseTris.push(centerIdx, rd.verts[(k + 1) % rd.verts.length], rd.verts[k]);
+      }
     }
   }
 

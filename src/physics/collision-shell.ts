@@ -530,27 +530,39 @@ function compileLayer(input: ShellLayerInput): CompiledLayer | null {
   const isOpenFlags = classifyRoundOpenness(graph, positions);
 
   // Collect non-empty rounds with their vertex lists
-  const activeRounds: Array<{ verts: number[]; isOpen: boolean }> = [];
+  const activeRounds: Array<{ roundIndex: number; verts: number[]; isOpen: boolean }> = [];
   for (let r = 0; r < graph.roundRanges.length; r++) {
     const rg = graph.roundRanges[r];
     if (rg.count <= 0) continue;
     const verts = new Array<number>(rg.count);
     for (let k = 0; k < rg.count; k++) verts[k] = rg.start + k;
-    activeRounds.push({ verts, isOpen: isOpenFlags[r] });
+    activeRounds.push({ roundIndex: r, verts, isOpen: isOpenFlags[r] });
   }
 
   if (activeRounds.length === 0) return null;
 
   const rawTris: number[] = [];
-  const alignedRounds: Array<{ verts: number[]; isOpen: boolean }> = [activeRounds[0]];
+  const alignedRounds: Array<{ roundIndex: number; verts: number[]; isOpen: boolean }> = [activeRounds[0]];
 
   for (let r = 0; r < activeRounds.length - 1; r++) {
     const prev = alignedRounds[r];
     const nextRaw = activeRounds[r + 1];
 
+    if (graph.rounds[nextRaw.roundIndex]?.branch?.isBranchStart) {
+      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: nextRaw.verts, isOpen: nextRaw.isOpen });
+      continue;
+    }
+
+    const joinParents = graph.joinOrderedParents?.[nextRaw.roundIndex];
+    if (joinParents && joinParents.length >= 3 && !nextRaw.isOpen) {
+      const nextAligned = emitClosedRingStrip(positions, joinParents, nextRaw.verts, rawTris);
+      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: nextAligned, isOpen: false });
+      continue;
+    }
+
     if (!prev.isOpen && !nextRaw.isOpen) {
       const nextAligned = emitClosedRingStrip(positions, prev.verts, nextRaw.verts, rawTris);
-      alignedRounds.push({ verts: nextAligned, isOpen: false });
+      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: nextAligned, isOpen: false });
     } else if (prev.isOpen && nextRaw.isOpen) {
       // Align open row direction to prevent bowties on alternating flat/turned rows
       const a = prev.verts;
@@ -563,13 +575,13 @@ function compileLayer(input: ShellLayerInput): CompiledLayer | null {
         distSq3(positions, a[a.length - 1], b[0]);
       const bAligned = flipDist < sameDist ? [...b].reverse() : b;
       emitOpenStrip(positions, a, bAligned, rawTris);
-      alignedRounds.push({ verts: bAligned, isOpen: true });
+      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: bAligned, isOpen: true });
     } else if (!prev.isOpen && nextRaw.isOpen) {
       const bAligned = emitClosedToOpenStrip(positions, prev.verts, nextRaw.verts, rawTris);
-      alignedRounds.push({ verts: bAligned, isOpen: true });
+      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: bAligned, isOpen: true });
     } else {
       const bAligned = emitOpenToClosedStrip(positions, prev.verts, nextRaw.verts, rawTris);
-      alignedRounds.push({ verts: bAligned, isOpen: false });
+      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: bAligned, isOpen: false });
     }
   }
 
@@ -611,12 +623,18 @@ function compileLayer(input: ShellLayerInput): CompiledLayer | null {
     firstRound.verts.length <= maxRoundCount * 0.55;
 
   if (!firstRound.isOpen && firstRound.verts.length >= 3 && (closedEndCaps || isMagicRingStart)) {
-    startCapCenterIdx = nodeCount + extraVertCoords.length / 3;
-    const [cx, cy, cz] = computeRingCentroid(firstRound.verts);
-    extraVertCoords.push(cx, cy, cz);
-    const v = firstRound.verts;
-    for (let k = 0; k < v.length; k++) {
-      rawTris.push(startCapCenterIdx, v[(k + 1) % v.length], v[k]);
+    for (let idx = 0; idx < alignedRounds.length; idx++) {
+      const rd = alignedRounds[idx];
+      if (idx !== 0 && !graph.rounds[rd.roundIndex]?.branch?.isBranchStart) continue;
+      if (rd.isOpen || rd.verts.length < 3) continue;
+      const centerIdx = nodeCount + extraVertCoords.length / 3;
+      if (idx === 0) startCapCenterIdx = centerIdx;
+      const [cx, cy, cz] = computeRingCentroid(rd.verts);
+      extraVertCoords.push(cx, cy, cz);
+      const v = rd.verts;
+      for (let k = 0; k < v.length; k++) {
+        rawTris.push(centerIdx, v[(k + 1) % v.length], v[k]);
+      }
     }
   }
 

@@ -3,7 +3,9 @@ import { parsePattern } from "../src/core/parser";
 import { PATTERN_PRESETS } from "../src/core/presets";
 import { buildTopology } from "../src/core/topology";
 import { validateParsedPattern } from "../src/core/validator";
+import { buildCollisionShell } from "../src/physics/collision-shell";
 import { YarnPhysicsSolver } from "../src/physics/solver";
+import { buildYellowHaloShellMesh } from "../src/render/knit-surface-mesh";
 import { buildSolidKnitClothMesh } from "../src/render/solid-knit-cloth";
 import { createDefaultBunnyCraft } from "../src/render/surface-craft";
 
@@ -170,6 +172,27 @@ describe("Phase 1: Generic Multi-Tube Join / Branch Merge Engine", () => {
       closeBottomCap: true
     });
     expect(cloth.geometry.getAttribute("position").count).toBeGreaterThan(1000);
+    // Yellow Halo shell (Mode C) and CollisionShell must NEVER bridge an air-gap slash from Ear 1 base to Ear 2 tip!
+    const halo = buildYellowHaloShellMesh(graph, solver.pos, 0.28);
+    const hPos = halo.geometry.getAttribute("position");
+    const hIdx = halo.geometry.getIndex();
+    let maxHaloEdge = 0;
+    const triCnt = hIdx ? hIdx.count / 3 : hPos.count / 3;
+    for (let t = 0; t < triCnt; t++) {
+      const i0 = hIdx ? hIdx.getX(t * 3) : t * 3;
+      const i1 = hIdx ? hIdx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = hIdx ? hIdx.getX(t * 3 + 2) : t * 3 + 2;
+      const d01 = Math.hypot(hPos.getX(i1) - hPos.getX(i0), hPos.getY(i1) - hPos.getY(i0), hPos.getZ(i1) - hPos.getZ(i0));
+      const d12 = Math.hypot(hPos.getX(i2) - hPos.getX(i1), hPos.getY(i2) - hPos.getY(i1), hPos.getZ(i2) - hPos.getZ(i1));
+      const d20 = Math.hypot(hPos.getX(i0) - hPos.getX(i2), hPos.getY(i0) - hPos.getY(i2), hPos.getZ(i0) - hPos.getZ(i2));
+      maxHaloEdge = Math.max(maxHaloEdge, d01, d12, d20);
+    }
+    expect(maxHaloEdge).toBeLessThan(3.2);
+    const colShell = buildCollisionShell([
+      { label: "bunny", graph, positions: solver.pos, outerThickness: 0.28, closedEndCaps: true }
+    ]);
+    expect(colShell.triangleCount).toBeGreaterThan(400);
+
     const craft = createDefaultBunnyCraft(graph, solver.pos);
     expect(craft.embroidery.length).toBe(3); // eyes + 2-stroke cross mouth
     expect(craft.blushDabs.length).toBe(1);

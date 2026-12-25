@@ -448,7 +448,7 @@ export class YarnPhysicsSolver {
         for (let k = 0; k < count; k++) {
           const id = start + k;
           const nd = graph.nodes[id];
-          const theta = ((k + 0.5) / count) * Math.PI * 2 + Math.PI * 0.5;
+          const theta = (k / count) * Math.PI * 2 + Math.PI * 0.5;
           const ex = Math.cos(theta) * ellRx;
           const ez = -Math.sin(theta) * ellRz;
           let px = ex, pz = ez;
