@@ -537,10 +537,12 @@ export function buildSolidKnitClothMesh(opts: SolidKnitClothOptions): THREE.Mesh
   const s11 = new Float32Array(9);
   const s01 = new Float32Array(9);
 
-  // 1. Magic-Ring R0 Cap
-  if (isRoundMode && limitR >= 1) {
-    const r0 = graph.roundRanges[0];
-    if (r0.count >= 3 && (opts.closeTopCap ?? true)) {
+  // 1. Magic-Ring Top Caps (R0 + every parallel branch start, e.g. twin bunny ear tips!)
+  if (isRoundMode && limitR >= 1 && (opts.closeTopCap ?? true)) {
+    for (let capR = 0; capR < limitR; capR++) {
+      if (capR !== 0 && !graph.rounds[capR]?.branch?.isBranchStart) continue;
+      const r0 = graph.roundRanges[capR];
+      if (!r0 || r0.count < 3) continue;
       let cx = 0, cy = 0, cz = 0, cnx = 0, cny = 0, cnz = 0, cr = 0, cg = 0, cb = 0;
       for (let k = 0; k < r0.count; k++) {
         const id = r0.start + k;
@@ -605,22 +607,30 @@ export function buildSolidKnitClothMesh(opts: SolidKnitClothOptions): THREE.Mesh
 
   // 2. Round-to-Round Continuous 1-Stitch-Per-Tile Bands
   for (let r = 1; r < limitR; r++) {
+    // Skip disjoint branch start (already capped independently above!)
+    if (graph.rounds[r]?.branch?.isBranchStart) continue;
+
     const curRg = graph.roundRanges[r];
+    const joinParents = graph.joinOrderedParents?.[r];
     const prevRg = graph.roundRanges[r - 1];
-    if (curRg.count < 2 || prevRg.count < 2) continue;
+    if (curRg.count < 2 || (!joinParents && prevRg.count < 2)) continue;
 
     const curOpen = !isRoundMode || r >= firstPartial;
     const prevOpen = !isRoundMode || (r - 1) >= firstPartial;
-    const isSeamTransition = isRoundMode && r === firstPartial && curRg.count <= prevRg.count;
+    const isSeamTransition = isRoundMode && !joinParents && r === firstPartial && curRg.count <= prevRg.count;
 
-    // Watertight two-pointer vertex-merged band: visits EVERY vertex on BOTH prevRg and curRg
-    // so decrease/increase rounds (30->24->18->12->6) NEVER leave T-junction cracks!
-    const useZipper = !isSeamTransition && !curOpen && !prevOpen && curRg.count !== prevRg.count;
+    // Watertight two-pointer vertex-merged band: visits EVERY vertex on BOTH prev ring (or joined multi-tube rim!)
+    // and curRg so decrease/increase & multi-tube join rounds NEVER leave T-junction cracks!
+    const useZipper =
+      Boolean(joinParents && joinParents.length >= 2) ||
+      (!isSeamTransition && !curOpen && !prevOpen && curRg.count !== prevRg.count);
     if (useZipper) {
-      const mPrev = prevRg.count;
+      const mPrev = joinParents ? joinParents.length : prevRg.count;
       const mCur = curRg.count;
       let iP = 0;
       let iC = 0;
+      const prevIdAt = (idx: number): number =>
+        joinParents ? joinParents[idx % mPrev] : prevRg.start + (idx % mPrev);
       const pushZipTri = (aId: number, bId: number, cId: number, nodeId: number, uA: number, vA: number, uB: number, vB: number, uC: number, vC: number) => {
         const oa = aId * 3, ob = bId * 3, oc = cId * 3;
         const ax = positions[oa] + normals[oa] * rimOuterOff, ay = positions[oa + 1] + normals[oa + 1] * rimOuterOff, az = positions[oa + 2] + normals[oa + 2] * rimOuterOff;
@@ -649,12 +659,12 @@ export function buildSolidKnitClothMesh(opts: SolidKnitClothOptions): THREE.Mesh
       };
 
       while (iP < mPrev || iC < mCur) {
-        const p0 = prevRg.start + (iP % mPrev);
+        const p0 = prevIdAt(iP);
         const c0 = curRg.start + (iC % mCur);
         const nextPFrac = (iP + 1) / mPrev;
         const nextCFrac = (iC + 1) / mCur;
         if (iP < mPrev && (iC >= mCur || nextPFrac <= nextCFrac)) {
-          const p1 = prevRg.start + ((iP + 1) % mPrev);
+          const p1 = prevIdAt(iP + 1);
           pushZipTri(p0, p1, c0, c0, 0, 0, 1, 0, 0.5, 1);
           iP++;
         } else {

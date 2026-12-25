@@ -15,8 +15,8 @@ describe("Validator, topology graph & built-in presets", () => {
     expect(errors[0].messageZh).toContain("12");
   });
 
-  it("verifies all 9 built-in presets parse cleanly with zero errors and valid topology", () => {
-    expect(PATTERN_PRESETS).toHaveLength(9);
+  it("verifies all 10 built-in presets parse cleanly with zero errors and valid topology", () => {
+    expect(PATTERN_PRESETS).toHaveLength(10);
     for (const preset of PATTERN_PRESETS) {
       const validated = validateParsedPattern(
         parsePattern(preset.patternCn, "cn", preset.baseColor)
@@ -29,12 +29,17 @@ describe("Validator, topology graph & built-in presets", () => {
       expect(graph.nodes.length).toBe(validated.totalStitches);
       expect(graph.roundRanges.length).toBe(validated.rounds.length);
 
-      // Every node after round 0 must connect to valid lower-round parents
+      // Every node after round 0 (except independent branch starts like second ear Magic Ring) connects to lower-round parents
       for (const nd of graph.nodes) {
-        if (nd.round > 0 && nd.code !== "CH") {
+        if (nd.round > 0 && nd.code !== "CH" && !graph.rounds[nd.round]?.branch?.isBranchStart) {
           expect(nd.parents.length).toBeGreaterThan(0);
+          const allowedParents = graph.branchJoinMap?.[nd.round];
           for (const p of nd.parents) {
-            expect(graph.nodes[p].round).toBe(nd.round - 1);
+            if (allowedParents) {
+              expect(allowedParents).toContain(graph.nodes[p].round);
+            } else {
+              expect(graph.nodes[p].round).toBe(nd.round - 1);
+            }
           }
         }
       }

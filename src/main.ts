@@ -44,6 +44,7 @@ import {
 import {
   BLUSH_COLORS,
   EMBROIDERY_COLORS,
+  createDefaultBunnyCraft,
   createDefaultSnowmanCraft,
   formatEmbroideryRecipe,
   getStitchNodeId,
@@ -1795,8 +1796,15 @@ class YarnLoomStudio {
   private resetCraftToDefault(scope: "embroidery" | "blush"): void {
     this.state.pendingEmbroideryPoints = [];
     this.scene3d.setPendingEmbroideryPoints([]);
-    if (this.state.presetId === "snowman-body" && this.state.graph && this.latestBodyPositions) {
-      const defaults = createDefaultSnowmanCraft(this.state.graph, this.latestBodyPositions);
+    if (
+      (this.state.presetId === "snowman-body" || this.state.presetId === "twin-ear-bunny") &&
+      this.state.graph &&
+      this.latestBodyPositions
+    ) {
+      const defaults =
+        this.state.presetId === "twin-ear-bunny"
+          ? createDefaultBunnyCraft(this.state.graph, this.latestBodyPositions)
+          : createDefaultSnowmanCraft(this.state.graph, this.latestBodyPositions);
       this.state.surfaceCraft =
         scope === "embroidery"
           ? { ...this.state.surfaceCraft, embroidery: defaults.embroidery }
@@ -1882,9 +1890,15 @@ class YarnLoomStudio {
     );
     if (this.state.graph && positions.length === this.state.graph.nodes.length * 3) {
       this.latestBodyPositions = positions;
-      if (!this.craftInitializedForPreset && this.state.presetId === "snowman-body") {
+      if (
+        !this.craftInitializedForPreset &&
+        (this.state.presetId === "snowman-body" || this.state.presetId === "twin-ear-bunny")
+      ) {
         this.craftInitializedForPreset = true;
-        this.state.surfaceCraft = createDefaultSnowmanCraft(this.state.graph, positions);
+        this.state.surfaceCraft =
+          this.state.presetId === "twin-ear-bunny"
+            ? createDefaultBunnyCraft(this.state.graph, positions)
+            : createDefaultSnowmanCraft(this.state.graph, positions);
         this.scene3d.setSurfaceCraft(this.state.surfaceCraft);
         this.renderCraftBar();
       }

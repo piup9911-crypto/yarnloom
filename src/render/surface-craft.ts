@@ -508,6 +508,112 @@ function getStitchFrontAzimuth(
 }
 
 /**
+ * Dynamically inspects a multi-tube joined bunny head (below the ear-join round) and creates
+ * cute symmetrical embroidered eyes, signature little X-shaped bunny mouth, and soft cheek blush!
+ */
+export function createDefaultBunnyCraft(
+  graph: TopologyGraph,
+  positions: Float32Array<ArrayBufferLike>
+): SurfaceCraftState {
+  const totalR = graph.roundRanges.length;
+  if (graph.mode !== "round" || totalR < 10 || positions.length < graph.nodes.length * 3) {
+    return { embroidery: [], blushDabs: [] };
+  }
+
+  let headStartR = 0;
+  if (graph.branchJoinMap) {
+    const keys = Object.keys(graph.branchJoinMap).map((k) => parseInt(k, 10)).filter(Number.isFinite);
+    if (keys.length > 0) headStartR = Math.max(...keys);
+  }
+
+  // Find widest equator round of the joined bunny head
+  let eqR = Math.min(totalR - 4, headStartR + 4);
+  let maxRad = 0;
+  for (let r = headStartR; r < totalR - 2; r++) {
+    const st = getRoundStats(graph, positions, r);
+    if (st && st.rad > maxRad) {
+      maxRad = st.rad;
+      eqR = r;
+    }
+  }
+
+  const eyeTopR = Math.max(headStartR + 2, eqR - 1);
+  const eyeBotR = Math.min(totalR - 3, eyeTopR + 1);
+  const mouthTopR = Math.min(totalR - 3, eyeBotR + 1);
+  const mouthBotR = Math.min(totalR - 2, mouthTopR + 1);
+
+  // Eyes spaced ~7 stitches apart (~+/-0.52 rad on 42-st head)
+  const eyeTopIdx = pickStitchAtFrontAzimuth(graph, positions, eyeTopR, 0.52);
+  const eyeTopHole: StitchHoleRef = { round: eyeTopR, indexInRound: eyeTopIdx };
+  const eyeAngle = Math.max(0.36, getStitchFrontAzimuth(graph, positions, eyeTopHole));
+  const eyeBotHole: StitchHoleRef = {
+    round: eyeBotR,
+    indexInRound: pickStitchAtFrontAzimuth(graph, positions, eyeBotR, eyeAngle)
+  };
+
+  // Classic crisp little cross-stitch bunny mouth (`×`) right on front centerline
+  const mAngle = 0.14;
+  const mouthTL: StitchHoleRef = {
+    round: mouthTopR,
+    indexInRound: pickStitchAtFrontAzimuth(graph, positions, mouthTopR, -mAngle)
+  };
+  const mouthTR: StitchHoleRef = {
+    round: mouthTopR,
+    indexInRound: pickStitchAtFrontAzimuth(graph, positions, mouthTopR, mAngle)
+  };
+  const mouthBL: StitchHoleRef = {
+    round: mouthBotR,
+    indexInRound: pickStitchAtFrontAzimuth(graph, positions, mouthBotR, -mAngle)
+  };
+  const mouthBR: StitchHoleRef = {
+    round: mouthBotR,
+    indexInRound: pickStitchAtFrontAzimuth(graph, positions, mouthBotR, mAngle)
+  };
+
+  const blushR = Math.min(totalR - 3, eyeBotR + 1);
+  const blushHole: StitchHoleRef = {
+    round: blushR,
+    indexInRound: pickStitchAtFrontAzimuth(graph, positions, blushR, eyeAngle + 0.16)
+  };
+
+  return {
+    embroidery: [
+      {
+        id: "bunny-default-eyes",
+        color: "#25201c",
+        plies: 4,
+        symmetric: true,
+        points: [eyeTopHole, eyeBotHole]
+      },
+      {
+        id: "bunny-default-mouth-1",
+        color: "#3d291e",
+        plies: 2,
+        symmetric: false,
+        points: [mouthTL, mouthBR]
+      },
+      {
+        id: "bunny-default-mouth-2",
+        color: "#3d291e",
+        plies: 2,
+        symmetric: false,
+        points: [mouthTR, mouthBL]
+      }
+    ],
+    blushDabs: [
+      {
+        id: "bunny-default-blush",
+        anchor: blushHole,
+        color: BLUSH_COLORS[0].hex,
+        radius: 1.55,
+        opacity: 0.44,
+        symmetric: true
+      }
+    ]
+  };
+}
+
+/**
  * Dynamically inspects the snowman body's head rounds (above the pinched neck) and creates the
  * signature embroidered coffee eyes, cute 3-point curved smile, and soft rosy peach cheek blush.
  */

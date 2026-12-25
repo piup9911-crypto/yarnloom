@@ -1131,6 +1131,11 @@ export class CrochetScene3D {
     const indices: number[] = [];
 
     for (let r = 0; r < totalR - 1; r++) {
+      // Never bridge an air-gap plane across disjoint branch starts or multi-tube joins!
+      const nextRd = this.graph.rounds[r + 1];
+      if (nextRd?.branch?.isBranchStart || (nextRd?.branch?.joinSourceRounds?.length ?? 0) >= 2) {
+        continue;
+      }
       const rowA = r * ringSegs;
       const rowB = (r + 1) * ringSegs;
       for (let j = 0; j < ringSegs; j++) {
@@ -1272,44 +1277,38 @@ export class CrochetScene3D {
     const lastRoundCount = this.graph.roundRanges[totalR - 1]?.count ?? 0;
     const isClosedDoll = isRound && totalR >= 8 && lastRoundCount <= maxRoundCount * 0.65;
 
-    // Precompute horizontal center per round so multi-chamber dolls (Head + Neck + Belly) orient normals cleanly outward!
+    // Precompute per-round center `(roundCx, roundCy, roundCz)` so multi-chamber dolls AND multi-tube
+    // branched dolls (e.g. twin-ear bunny, joined legs) orient every Magic Ring & tube normal cleanly outward!
     const roundCx = new Float32Array(totalR);
+    const roundCy = new Float32Array(totalR);
     const roundCz = new Float32Array(totalR);
     for (let r = 0; r < totalR; r++) {
       const rg = this.graph.roundRanges[r];
       if (rg.count === 0) continue;
-      let sx = 0, sz = 0, c = 0;
+      let sx = 0, sy = 0, sz = 0, c = 0;
       for (let k = 0; k < rg.count; k++) {
         const nid = rg.start + k;
         if (nid >= maxVisibleId) continue;
-        sx += pos[nid * 3]; sz += pos[nid * 3 + 2]; c++;
+        sx += pos[nid * 3]; sy += pos[nid * 3 + 1]; sz += pos[nid * 3 + 2]; c++;
       }
-      if (c > 0) { roundCx[r] = sx / c; roundCz[r] = sz / c; }
+      if (c > 0) {
+        roundCx[r] = sx / c;
+        roundCy[r] = sy / c;
+        roundCz[r] = sz / c;
+      }
     }
 
     this.tmpCentroid.set(0, 0, 0);
     let activeCnt = 0;
     let minY = Infinity;
-    let r0x = 0, r0y = 0, r0z = 0, r0Cnt = 0;
     for (let i = 0; i < nodes.length; i++) {
       if (nodes[i].round >= limit || i >= maxVisibleId) continue;
       const o = i * 3;
       this.tmpCentroid.x += pos[o];
       this.tmpCentroid.y += pos[o + 1];
       this.tmpCentroid.z += pos[o + 2];
-      if (nodes[i].round === 0) {
-        r0x += pos[o];
-        r0y += pos[o + 1];
-        r0z += pos[o + 2];
-        r0Cnt++;
-      }
       if (pos[o + 1] < minY) minY = pos[o + 1];
       activeCnt++;
-    }
-    if (r0Cnt > 0) {
-      r0x /= r0Cnt;
-      r0y /= r0Cnt;
-      r0z /= r0Cnt;
     }
     if (activeCnt > 0) {
       this.tmpCentroid.divideScalar(activeCnt);
@@ -1400,8 +1399,8 @@ export class CrochetScene3D {
           this.tmpU.subVectors(this.tmpPos, this.tmpParent);
         } else {
           if (isRound) {
-            // Pull Magic Ring tightly closed right at the exact center of Round 1 — zero open hole!
-            this.tmpParent.set(r0x, r0y, r0z);
+            // Pull every Magic Ring (R0 + any parallel branch tip, e.g. both bunny ears!) tightly closed at its own ring center!
+            this.tmpParent.set(roundCx[nd.round], roundCy[nd.round], roundCz[nd.round]);
             this.tmpU.subVectors(this.tmpPos, this.tmpParent);
             if (this.tmpU.lengthSq() < 1e-4) {
               this.tmpU.set(0, 0, 1);

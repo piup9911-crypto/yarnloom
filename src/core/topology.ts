@@ -29,16 +29,55 @@ export function buildTopology(parsed: ParseResult): TopologyGraph {
   const roundRanges: Array<{ start: number; count: number }> = [];
   const roundNodeIds: number[][] = [];
   const strandOrder: number[] = [];
+  const branchJoinMap: Record<number, number[]> = {};
+  const joinOrderedParents: Record<number, number[]> = {};
+  const joinSeamPairs: Array<[number, number]> = [];
+  let hasBranchJoin = false;
 
   for (let r = 0; r < parsed.rounds.length; r++) {
     const rd = parsed.rounds[r];
-    const prevIds = r > 0 ? roundNodeIds[r - 1] : [];
     const curIds: number[] = [];
     const start = nodes.length;
 
     const rowDirection: 1 | -1 = parsed.mode === "flat" && r % 2 === 1 ? -1 : 1;
-    const orderedPrev =
-      parsed.mode === "flat" && r > 0 ? [...prevIds].reverse() : prevIds;
+    let orderedPrev: number[] = [];
+    const joinSources = rd.branch?.joinSourceRounds;
+
+    if (r === 0 || rd.branch?.isBranchStart) {
+      orderedPrev = [];
+    } else if (joinSources && joinSources.length >= 2) {
+      hasBranchJoin = true;
+      branchJoinMap[r] = [...joinSources];
+      const B = joinSources.length;
+      const seamNodePerBranch: number[] = [];
+      for (let b = 0; b < B; b++) {
+        const srcIds = roundNodeIds[joinSources[b]] ?? [];
+        const m = srcIds.length;
+        if (m === 0) continue;
+        // Seam-aligned winding phase (0-twist Pair-of-Pants manifold):
+        // - For B=2 (left at -X, right at +X): left seam faces +X (theta=0 -> k=0), right seam faces -X (theta=pi -> k=m/2)!
+        // - For B>=3: branch b at angle alpha_b faces inward seam at (alpha_b + pi) mod 2pi.
+        const seamIdx =
+          B === 2
+            ? b === 0
+              ? 0
+              : Math.floor(m / 2)
+            : Math.round(((b / B + 0.5) % 1) * m) % m;
+        seamNodePerBranch.push(srcIds[seamIdx]);
+        for (let j = 0; j < m; j++) {
+          orderedPrev.push(srcIds[(seamIdx + j) % m]);
+        }
+      }
+      joinOrderedParents[r] = orderedPrev.slice();
+      for (let b = 0; b < seamNodePerBranch.length; b++) {
+        const nextB = (b + 1) % seamNodePerBranch.length;
+        if (seamNodePerBranch.length === 2 && b > 0) break;
+        joinSeamPairs.push([seamNodePerBranch[b], seamNodePerBranch[nextB]]);
+      }
+    } else {
+      const prevIds = r > 0 ? roundNodeIds[r - 1] : [];
+      orderedPrev = parsed.mode === "flat" && r > 0 ? [...prevIds].reverse() : prevIds;
+    }
 
     let parentCursor = 0;
 
@@ -113,7 +152,15 @@ export function buildTopology(parsed: ParseResult): TopologyGraph {
     rounds: parsed.rounds,
     roundRanges,
     strandOrder,
-    drawstringRound: parsed.drawstringRound
+    drawstringRound: parsed.drawstringRound,
+    ...(hasBranchJoin
+      ? {
+          hasBranchJoin: true,
+          branchJoinMap,
+          joinOrderedParents,
+          joinSeamPairs
+        }
+      : {})
   };
 }
 

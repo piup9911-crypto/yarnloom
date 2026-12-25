@@ -328,9 +328,43 @@ export class YarnPhysicsSolver {
     const isClosedTopDownDoll =
       totalR >= 12 &&
       lastCnt <= Math.max(10, maxCnt * 0.35) &&
-      maxIdx > totalR * 0.52;
+      (maxIdx > totalR * 0.52 || Boolean(graph.hasBranchJoin));
     this.growDir = isClosedTopDownDoll ? -1 : 1;
 
+    // Precompute symmetric spatial axes (cx, cz) for any parallel multi-tube branches before a join
+    const branchAxes = new Map<string, { cx: number; cz: number }>();
+    if (graph.hasBranchJoin && graph.branchJoinMap) {
+      for (const srcRounds of Object.values(graph.branchJoinMap)) {
+        const B = srcRounds.length;
+        if (B < 2) continue;
+        let maxRimR = 1.2;
+        for (const sr of srcRounds) {
+          const rg = graph.roundRanges[sr];
+          if (!rg || rg.count === 0) continue;
+          let avgW = 0;
+          for (let k = 0; k < rg.count; k++) {
+            avgW += this.getEffectiveNodeWidth(graph.nodes[rg.start + k], mech.widthRatio, this.params.tension);
+          }
+          avgW /= rg.count;
+          const rRim = Math.max(0.5, (rg.count * avgW) / (2 * Math.PI));
+          if (rRim > maxRimR) maxRimR = rRim;
+        }
+        for (let b = 0; b < B; b++) {
+          const bId = graph.rounds[srcRounds[b]]?.branch?.branchId;
+          if (!bId) continue;
+          if (B === 2) {
+            const sepHalf = maxRimR * 1.06;
+            branchAxes.set(bId, { cx: b === 0 ? -sepHalf : sepHalf, cz: 0 });
+          } else {
+            const ringR = (maxRimR / Math.max(0.35, Math.sin(Math.PI / B))) * 1.06;
+            const alpha = (b / B) * Math.PI * 2;
+            branchAxes.set(bId, { cx: Math.cos(alpha) * ringR, cz: -Math.sin(alpha) * ringR });
+          }
+        }
+      }
+    }
+
+    const branchState = new Map<string, { prevRadius: number; prevY: number; cx: number; cz: number }>();
     let prevRadius = 0;
     let prevY = 0;
     let maxWallR = 3.0;
@@ -338,6 +372,19 @@ export class YarnPhysicsSolver {
     for (let r = 0; r < graph.roundRanges.length; r++) {
       const { start, count } = graph.roundRanges[r];
       if (count === 0) continue;
+      const rdInfo = graph.rounds[r];
+      const bInfo = rdInfo?.branch;
+      const bId = bInfo?.branchId ?? "main";
+      const isBranchStart = r === 0 || Boolean(bInfo?.isBranchStart);
+      const joinSources = bInfo?.joinSourceRounds;
+      const isJoinRound = Boolean(joinSources && joinSources.length >= 2);
+
+      const axis = branchAxes.get(bId) ?? { cx: 0, cz: 0 };
+      const stPrev = branchState.get(bId);
+      if (!isBranchStart && !isJoinRound && stPrev) {
+        prevRadius = stPrev.prevRadius;
+        prevY = stPrev.prevY;
+      }
 
       let avgH = 0;
       let avgW = 0;
@@ -372,7 +419,59 @@ export class YarnPhysicsSolver {
       let waveAmp = 0;
 
       const dirY = this.growDir;
-      if (r === 0) {
+      if (isJoinRound && joinSources) {
+        // Compute mean Y of all joined source tube rims, then step smoothly into the merged Pair-of-Pants ring!
+        let sumY = 0;
+        let maxAbsX = 0;
+        let maxAbsZ = 0;
+        let srcCnt = 0;
+        for (const sr of joinSources) {
+          const sRg = graph.roundRanges[sr];
+          if (!sRg || sRg.count === 0) continue;
+          for (let k = 0; k < sRg.count; k++) {
+            const o = (sRg.start + k) * 3;
+            sumY += this.pos[o + 1];
+            if (Math.abs(this.pos[o]) > maxAbsX) maxAbsX = Math.abs(this.pos[o]);
+            if (Math.abs(this.pos[o + 2]) > maxAbsZ) maxAbsZ = Math.abs(this.pos[o + 2]);
+            srcCnt++;
+          }
+        }
+        const joinY = srcCnt > 0 ? sumY / srcCnt : prevY;
+        curY = joinY + dirY * stepLen * 0.90;
+        curR = Math.max(targetR, 0.5 * (maxAbsX + maxAbsZ));
+
+        // Seed each merged stitch as a smooth 0-twist blend between its seam-aligned parent position
+        // and the outer peanut/elliptical hull (guarantees zero self-intersection & natural ear-root transition!)
+        const ellRx = Math.max(targetR, maxAbsX * 1.02);
+        const ellRz = Math.max(targetR * 0.85, maxAbsZ * 1.15);
+        for (let k = 0; k < count; k++) {
+          const id = start + k;
+          const nd = graph.nodes[id];
+          const theta = (k / count) * Math.PI * 2 + Math.PI * 0.5;
+          const ex = Math.cos(theta) * ellRx;
+          const ez = -Math.sin(theta) * ellRz;
+          let px = ex, pz = ez;
+          if (nd.parents.length > 0) {
+            px = 0; pz = 0;
+            for (const pid of nd.parents) {
+              px += this.pos[pid * 3];
+              pz += this.pos[pid * 3 + 2];
+            }
+            px /= nd.parents.length;
+            pz /= nd.parents.length;
+          }
+          const x = px * 0.55 + ex * 0.45;
+          const z = pz * 0.55 + ez * 0.45;
+          this.setNodePos(id, x, curY, z, true);
+        }
+
+        branchState.set("main", { prevRadius: targetR, prevY: curY, cx: 0, cz: 0 });
+        prevRadius = targetR;
+        prevY = curY;
+        continue;
+      }
+
+      if (isBranchStart) {
         curR = Math.max(0.50, targetR);
         curY = 0;
       } else {
@@ -415,9 +514,9 @@ export class YarnPhysicsSolver {
         curR = Math.max(1.4, curR * (1 - ds * 0.42));
       }
 
-      // Compute exact zero-twist angular phase shift so V increases & A decreases align symmetrically over parents!
+      // Compute exact zero-twist angular phase shift around this branch's own axis `(axis.cx, axis.cz)`!
       let phaseShift = 0;
-      if (r > 0) {
+      if (!isBranchStart) {
         let sumSin = 0;
         let sumCos = 0;
         for (let k = 0; k < count; k++) {
@@ -425,8 +524,8 @@ export class YarnPhysicsSolver {
           if (nd.parents.length === 0) continue;
           let px = 0, pz = 0;
           for (const pid of nd.parents) {
-            px += this.pos[pid * 3];
-            pz += this.pos[pid * 3 + 2];
+            px += this.pos[pid * 3] - axis.cx;
+            pz += this.pos[pid * 3 + 2] - axis.cz;
           }
           const parentTheta = Math.atan2(-pz, px);
           const rawTheta = (k / count) * Math.PI * 2;
@@ -449,9 +548,16 @@ export class YarnPhysicsSolver {
         const pleat = isDsZone && ds > 0.05 ? Math.cos(theta * 8) * (ds * 0.55) : 0;
         const radK = Math.max(0.16, curR + postRelief + pleat);
         const seedWave = waveAmp > 0 ? Math.sin(theta * waveFreq) * waveAmp : Math.sin(theta * 4) * 0.012;
-        this.setNodePos(id, Math.cos(theta) * radK, curY + seedWave, -Math.sin(theta) * radK, true);
+        this.setNodePos(
+          id,
+          axis.cx + Math.cos(theta) * radK,
+          curY + seedWave,
+          axis.cz - Math.sin(theta) * radK,
+          true
+        );
       }
 
+      branchState.set(bId, { prevRadius: curR, prevY: curY, cx: axis.cx, cz: axis.cz });
       prevRadius = curR;
       prevY = curY;
     }
@@ -657,6 +763,22 @@ export class YarnPhysicsSolver {
         }
       }
     }
+
+    // Slip-stitch seam ties stitching adjacent joined tubes firmly together at their junction root!
+    if (graph.joinSeamPairs && graph.joinSeamPairs.length > 0) {
+      for (const [u, v] of graph.joinSeamPairs) {
+        this.edges.push({
+          a: u,
+          b: v,
+          rest: this.baseHeight * 0.55,
+          restH: 0,
+          latOffset: 0,
+          kind: "course",
+          compliance: 0.002,
+          styleWidthScale: true
+        });
+      }
+    }
   }
 
   private setNodePos(id: number, x: number, y: number, z: number, syncPrev: boolean): void {
@@ -850,7 +972,12 @@ export class YarnPhysicsSolver {
               netFx += fx * 2; netFy += fy * 2; netFz += fz * 2;
             }
           };
-          addCapPressure(0, -orientSign); // Top/start cap faces opposite to growDir
+          // Seal ALL Magic Ring top caps (R0 + every parallel branch start, e.g. both bunny ears!)
+          for (let rIdx = 0; rIdx < Math.min(limit, roundRanges.length); rIdx++) {
+            if (rIdx === 0 || graph.rounds[rIdx]?.branch?.isBranchStart) {
+              addCapPressure(rIdx, -orientSign);
+            }
+          }
           if (isClosedStuffedDoll && this.closedBottomRound > 0) {
             addCapPressure(this.closedBottomRound, orientSign); // Bottom/end cap faces along growDir
           }

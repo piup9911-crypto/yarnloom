@@ -170,6 +170,51 @@ export const PATTERN_PRESETS: PatternPreset[] = [
     ]
   },
   {
+    id: "twin-ear-bunny",
+    nameZh: "双耳一体连钩小兔（多筒汇合 · 原创演示）",
+    nameEn: "Twin-Ear Joined Bunny (Multi-Tube Join)",
+    tagZh: "多筒连钩 · 零缝合双耳",
+    tagEn: "Multi-Tube Pair-of-Pants Join",
+    descriptionZh:
+      "YarnLoom 原创多筒汇合拓扑演示：先独立钩出两只 12 针长兔耳，在汇合圈引拔相连成 24 针无缝一体大圆头，支持真实塞棉撑圆、穿针绣小叉叉嘴，以及在「揪线拉扯」模式直接揪起两只耳朵弹动！",
+    descriptionEn:
+      "Original multi-tube join demonstration: two 12-st bunny ears merge via slip-stitch into a 24-st continuous round head with stuffed XPBD fullness, embroidered cross-mouth, and live ear tugging.",
+    mode: "round",
+    baseColor: "#faf6ef",
+    yarnStyle: "yu",
+    physics: {
+      yarnStyle: "yu",
+      tension: 0.96,
+      yarnPlumpness: 1.06,
+      stuffing: 0.78,
+      drawstring: 0,
+      bendingStiffness: 0.50,
+      strandCoupling: 0.58,
+      bloTorque: 0.72,
+      yarnElasticity: 0.54
+    },
+    patternCn: [
+      "从耳朵钩起",
+      "R1: 环起 6X",
+      "R2: 6V",
+      "R3-R7: 12X",
+      "断线",
+      "重复R1-R7，从第一个耳朵第一针引拔相连",
+      "R8: 24X",
+      "R9: 6(3X, V)",
+      "R10: 6(2X, V, 2X)",
+      "R11: 6(5X, V)",
+      "R12-R16: 42X",
+      "R17: 6(5X, A)",
+      "R18: 6(2X, A, 2X)",
+      "R19: 6(3X, A)",
+      "R20: 6(X, A, X)",
+      "塞棉",
+      "R21: 6(X, A)",
+      "R22: 6A"
+    ].join("\n")
+  },
+  {
     id: "waffle-pouch",
     nameZh: "华夫格耳机束口包（真实图解 · 600 针）",
     nameEn: "Waffle Drawstring Pouch (Real Pattern)",

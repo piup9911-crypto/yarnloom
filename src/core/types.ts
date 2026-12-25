@@ -68,6 +68,18 @@ export interface StitchOp {
   repeatGroup?: RepeatGroupSpan;
 }
 
+export interface RoundBranchInfo {
+  branchId: string;
+  branchIndex: number;
+  branchSiblingCount: number;
+  localRoundIndex: number;
+  isBranchStart: boolean;
+  /** Round indices (in `rounds[]`) of each source tube's terminal rim merged into this round */
+  joinSourceRounds?: number[];
+  /** Optional chain bridge stitches inserted between joined tubes */
+  joinBridgeChains?: number;
+}
+
 export interface ParsedLine {
   lineIndex: number;
   roundIndex: number;
@@ -86,6 +98,7 @@ export interface ParsedLine {
   isDrawstringRound: boolean;
   isTurnedPartial?: boolean;
   defaultLoopMod: LoopModifier;
+  branch?: RoundBranchInfo;
 }
 
 export type ParsedRound = ParsedLine;
@@ -148,6 +161,13 @@ export interface TopologyGraph {
   roundRanges: Array<{ start: number; count: number }>;
   strandOrder: number[];
   drawstringRound: number; // -1 if none
+  hasBranchJoin?: boolean;
+  /** Maps a joined round index -> ordered list of source terminal round indices */
+  branchJoinMap?: Record<number, number[]>;
+  /** Seam-aligned ordered parent stitch IDs for each joined round */
+  joinOrderedParents?: Record<number, number[]>;
+  /** Seam stitch pairs [nodeA, nodeB] stitched together at multi-tube junctions */
+  joinSeamPairs?: Array<[number, number]>;
 }
 
 export interface PhysicsParams {

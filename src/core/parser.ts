@@ -254,9 +254,183 @@ export function parsePattern(
   const dsDirective = text.match(/^\s*@drawstring\s+R?(\d+)/im);
   const explicitDrawstringOneBased = dsDirective ? parseInt(dsDirective[1], 10) : -1;
 
+  // Generic multi-tube branch & join tracking (supports `@branch`, `@join`, and natural Chinese "重复 R1-R8...引拔相连")
+  let activeBranchId: string | null = null;
+  const branchRoundIndices = new Map<string, number[]>();
+  const branchOrder: string[] = [];
+  let pendingBranchStart = false;
+  let pendingJoin: { sourceBranchIds: string[]; bridgeChains: number } | null = null;
+  let autoBranchSeq = 0;
+
+  const ensureBranchRegistered = (id: string): number[] => {
+    let list = branchRoundIndices.get(id);
+    if (!list) {
+      list = [];
+      branchRoundIndices.set(id, list);
+      branchOrder.push(id);
+    }
+    return list;
+  };
+
+  const cloneBranchRounds = (srcId: string, dstId: string, displaySuffix?: string): void => {
+    const srcIndices = branchRoundIndices.get(srcId);
+    if (!srcIndices || srcIndices.length === 0) return;
+    const dstList = ensureBranchRegistered(dstId);
+    for (let idx = 0; idx < srcIndices.length; idx++) {
+      const orig = rounds[srcIndices[idx]];
+      if (!orig) continue;
+      const newRoundIndex = rounds.length;
+      const baseLabel = orig.label.replace(/\s*\([^)]*\)\s*$/, "");
+      const cloned: ParsedLine = {
+        ...orig,
+        roundIndex: newRoundIndex,
+        label: displaySuffix ? `${baseLabel} (${displaySuffix})` : `${dstId} · ${baseLabel}`,
+        ops: orig.ops.map((o) => ({
+          ...o,
+          ...(o.source ? { source: { ...o.source } } : {}),
+          ...(o.repeatGroup ? { repeatGroup: { ...o.repeatGroup } } : {})
+        })),
+        branch: {
+          branchId: dstId,
+          branchIndex: 1,
+          branchSiblingCount: 2,
+          localRoundIndex: idx,
+          isBranchStart: idx === 0
+        }
+      };
+      rounds.push(cloned);
+      dstList.push(newRoundIndex);
+      totalStitches += cloned.outCount;
+    }
+  };
+
+  const isCraftNoteOnlyLine = (s: string): boolean => {
+    return /^(?:从[\u4e00-\u9fa5A-Za-z0-9]+钩起|塞棉(?:定型)?|断线[。.]?|收口.*|眼睛在.*|嘴巴在.*|留长?线.*|不断线.*|结束[。.]?)$/i.test(
+      s.trim()
+    );
+  };
+
   for (const { lineIndex, rawLine, lineStart, lineEnd } of lineSpans) {
     const trimmedLine = rawLine.trim();
-    if (!trimmedLine || trimmedLine.startsWith("//") || trimmedLine.startsWith("@")) continue;
+    if (!trimmedLine || trimmedLine.startsWith("//")) continue;
+
+    // 1. Explicit `@branch <id>` or `@branch <dstId> = <srcId>`
+    const branchDir = trimmedLine.match(
+      /^@branch\s+([a-zA-Z0-9_\-\u4e00-\u9fa5]+)(?:\s*=\s*([a-zA-Z0-9_\-\u4e00-\u9fa5]+))?\s*$/i
+    );
+    if (branchDir) {
+      const dstId = branchDir[1];
+      const srcId = branchDir[2];
+      if (srcId) {
+        cloneBranchRounds(srcId, dstId);
+        activeBranchId = dstId;
+        pendingBranchStart = false;
+      } else {
+        activeBranchId = dstId;
+        ensureBranchRegistered(dstId);
+        pendingBranchStart = true;
+      }
+      continue;
+    }
+
+    // 2. Explicit `@join <b1> + <b2> [+ ...]` (supports optional `2ch` bridge token in between)
+    const joinDir = trimmedLine.match(/^@join\s+(.+)$/i);
+    if (joinDir) {
+      const rawParts = joinDir[1]
+        .split(/\s*[+＋,，]\s*/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const srcIds: string[] = [];
+      let bridgeChains = 0;
+      for (const p of rawParts) {
+        const chMatch = p.match(/^(\d+)\s*ch$/i);
+        if (chMatch) {
+          bridgeChains += parseInt(chMatch[1], 10) || 0;
+        } else if (branchRoundIndices.has(p)) {
+          srcIds.push(p);
+        }
+      }
+      if (srcIds.length >= 2) {
+        pendingJoin = { sourceBranchIds: srcIds, bridgeChains };
+        activeBranchId = "main";
+        pendingBranchStart = false;
+      }
+      continue;
+    }
+
+    if (trimmedLine.startsWith("@")) continue;
+
+    // 3. Natural Chinese twin-tube repeat & join: e.g. `重复R1-R8，从第一个耳朵第一针引拔相连`
+    const cnRepeatJoin = trimmedLine.match(
+      /^重复\s*R?(\d+)\s*[-–~～至到]\s*R?(\d+).*(?:相连|连接|引拔|并钩)/i
+    );
+    if (cnRepeatJoin && rounds.length > 0) {
+      const srcId = activeBranchId ?? `branch-${++autoBranchSeq}`;
+      const srcList = ensureBranchRegistered(srcId);
+      if (srcList.length === 0) {
+        // Retroactively assign all unbranched rounds so far to branch 1
+        for (let idx = 0; idx < rounds.length; idx++) {
+          rounds[idx].branch = {
+            branchId: srcId,
+            branchIndex: 0,
+            branchSiblingCount: 2,
+            localRoundIndex: idx,
+            isBranchStart: idx === 0
+          };
+          srcList.push(idx);
+        }
+      }
+      const dstId = `branch-${++autoBranchSeq}`;
+      cloneBranchRounds(srcId, dstId, "2");
+      pendingJoin = { sourceBranchIds: [srcId, dstId], bridgeChains: 0 };
+      activeBranchId = "main";
+      pendingBranchStart = false;
+      continue;
+    }
+
+    // 4. Natural Chinese `不断线，引拔到...相连` joining the two latest completed branches
+    if (/引拔到.*(?:相连|开始钩|继续钩)|不断线.*(?:连钩|连接)/i.test(trimmedLine)) {
+      const completedBranches = branchOrder.filter((id) => (branchRoundIndices.get(id)?.length ?? 0) > 0);
+      if (completedBranches.length >= 2) {
+        const lastTwo = completedBranches.slice(-2);
+        pendingJoin = { sourceBranchIds: lastTwo, bridgeChains: 0 };
+        activeBranchId = "main";
+        pendingBranchStart = false;
+      }
+      continue;
+    }
+
+    // 5. Standalone craft note lines (e.g. `从耳朵钩起`, `断线`, `塞棉`, `眼睛在R13-R15间`)
+    if (isCraftNoteOnlyLine(trimmedLine)) {
+      if (/^断线/i.test(trimmedLine) && rounds.length > 0 && !activeBranchId) {
+        const srcId = `branch-${++autoBranchSeq}`;
+        const srcList = ensureBranchRegistered(srcId);
+        for (let idx = 0; idx < rounds.length; idx++) {
+          rounds[idx].branch = {
+            branchId: srcId,
+            branchIndex: 0,
+            branchSiblingCount: 1,
+            localRoundIndex: idx,
+            isBranchStart: idx === 0
+          };
+          srcList.push(idx);
+        }
+        activeBranchId = null;
+      }
+      continue;
+    }
+
+    // If a previous branch ended via `断线` and a fresh `R1:` starts, auto-open a new sibling branch!
+    if (
+      !activeBranchId &&
+      !pendingJoin &&
+      branchOrder.length > 0 &&
+      /^(?:Round|R|第)\s*1\b/i.test(trimmedLine)
+    ) {
+      activeBranchId = `branch-${++autoBranchSeq}`;
+      ensureBranchRegistered(activeBranchId);
+      pendingBranchStart = true;
+    }
 
     const lineColor = extractColorFromLine(trimmedLine);
     if (lineColor) activeColor = lineColor;
@@ -456,7 +630,62 @@ export function parsePattern(
         (explicitDrawstringOneBased > 0 && roundIndex + 1 === explicitDrawstringOneBased);
       if (isDrawstringRound) drawstringRound = roundIndex;
 
-      const label = mode === "flat" ? `Row ${roundIndex + 1}` : `R${roundIndex + 1}`;
+      // Build optional multi-tube branch/join metadata (left undefined for standard single-tube patterns!)
+      let branchInfo: ParsedLine["branch"] = undefined;
+      if (pendingJoin) {
+        const joinSourceRounds: number[] = [];
+        const sibCount = pendingJoin.sourceBranchIds.length;
+        for (let bIdx = 0; bIdx < sibCount; bIdx++) {
+          const bId = pendingJoin.sourceBranchIds[bIdx];
+          const bRounds = branchRoundIndices.get(bId);
+          if (bRounds && bRounds.length > 0) {
+            joinSourceRounds.push(bRounds[bRounds.length - 1]);
+            for (let k = 0; k < bRounds.length; k++) {
+              const targetRd = rounds[bRounds[k]];
+              if (targetRd) {
+                targetRd.branch = {
+                  branchId: bId,
+                  branchIndex: bIdx,
+                  branchSiblingCount: sibCount,
+                  localRoundIndex: k,
+                  isBranchStart: k === 0
+                };
+              }
+            }
+          }
+        }
+        if (joinSourceRounds.length >= 2) {
+          branchInfo = {
+            branchId: "main",
+            branchIndex: 0,
+            branchSiblingCount: 1,
+            localRoundIndex: 0,
+            isBranchStart: false,
+            joinSourceRounds,
+            ...(pendingJoin.bridgeChains > 0 ? { joinBridgeChains: pendingJoin.bridgeChains } : {})
+          };
+        }
+        pendingJoin = null;
+      } else if (activeBranchId) {
+        const list = ensureBranchRegistered(activeBranchId);
+        const localIdx = list.length;
+        branchInfo = {
+          branchId: activeBranchId,
+          branchIndex: Math.max(0, branchOrder.indexOf(activeBranchId)),
+          branchSiblingCount: Math.max(1, branchOrder.length),
+          localRoundIndex: localIdx,
+          isBranchStart: pendingBranchStart || localIdx === 0
+        };
+        list.push(roundIndex);
+        pendingBranchStart = false;
+      }
+
+      const label =
+        mode === "flat"
+          ? `Row ${roundIndex + 1}`
+          : branchInfo && branchInfo.branchId !== "main"
+          ? `${branchInfo.branchId} · R${branchInfo.localRoundIndex + 1}`
+          : `R${roundIndex + 1}`;
       totalStitches += outCount;
 
       rounds.push({
@@ -480,7 +709,8 @@ export function parsePattern(
         isJoined,
         isDrawstringRound,
         isTurnedPartial: isTurnedPartial && rep === 0,
-        defaultLoopMod
+        defaultLoopMod,
+        ...(branchInfo ? { branch: branchInfo } : {})
       });
     }
   }
