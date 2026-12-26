@@ -213,6 +213,43 @@ export const PATTERN_PRESETS: PatternPreset[] = [
     ].join("\n")
   },
   {
+    id: "star-basket",
+    nameZh: "五角星立体收纳筐（花样针簇 · 原创演示）",
+    nameEn: "Five-Point Star Basket (Shells & Spikes)",
+    tagZh: "花样针簇 · 下拉短针 · 二次补边",
+    tagEn: "Star Shells · Spike Wall · Rim Trim",
+    descriptionZh:
+      "YarnLoom 原创立体花样收纳筐演示：8 锁针中空环起，通过同针目花样针簇 (F, 1ch, E, 1ch, F)、锁针洞 3F 与空两针 k2 自然长出五角星底座；R4 挑远离自己的半针 90° 立起星形直壁，R5–R8 短针/下拉短针交错织出竖纹肌理，双色奶油包边并在 R3 遗留外半针补钩一圈星形引拔！",
+    descriptionEn:
+      "Original 5-point star trinket basket: 8-ch open center ring, same-stitch star shells (F, 1ch, E, 1ch, F), chain-space 3F + k2 star valleys, 90-degree BLO vertical star walls, alternating spike-stitch woven texture, contrast cream rim, and secondary R3 FLO slip-stitch base trim.",
+    mode: "round",
+    baseColor: "#f2d58b",
+    yarnStyle: "yu",
+    physics: {
+      yarnStyle: "yu",
+      tension: 0.98,
+      yarnPlumpness: 1.08,
+      stuffing: 0,
+      drawstring: 0,
+      bendingStiffness: 0.64,
+      strandCoupling: 0.52,
+      bloTorque: 0.92,
+      yarnElasticity: 0.36
+    },
+    patternCn: [
+      "R1: 8ch引拔成环，环内钩15F",
+      "R2: 5【Fv, (F, 1ch, E, 1ch, F), Fv】",
+      "R3: 引拔过渡到第二针，【2F, 锁针洞3F, 1ch, E, 1ch, 锁针洞3F, 2F, k2】重复5次",
+      "R4: 1ch翻转，远离自己的半针钩一圈x",
+      "R5: (短针, 下拉短针) 循环",
+      "R6: (下拉短针, 短针) 循环",
+      "R7-8: 重复R5-6",
+      "R9: 65X #faf3e3",
+      "R10: 引拔一圈 #faf3e3",
+      "在R3留下的半针钩一圈引拔"
+    ].join("\n")
+  },
+  {
     id: "waffle-pouch",
     nameZh: "华夫格耳机束口包（真实图解 · 600 针）",
     nameEn: "Waffle Drawstring Pouch (Real Pattern)",

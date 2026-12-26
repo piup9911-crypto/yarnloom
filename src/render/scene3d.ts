@@ -73,7 +73,7 @@ export interface SceneCallbacks {
   onBlushDab?: (hole: StitchHoleRef) => void;
 }
 
-const ARCHETYPES: StitchArchetype[] = ["sc", "hdc", "dc", "fpdc", "bpdc", "tr", "sl", "ch"];
+const ARCHETYPES: StitchArchetype[] = ["sc", "hdc", "dc", "fpdc", "bpdc", "tr", "puff", "sl", "ch"];
 
 function strainToColor(strain: number, gapRisk: number, out: THREE.Color): void {
   if (gapRisk > 0.35) {
@@ -1131,9 +1131,14 @@ export class CrochetScene3D {
     const indices: number[] = [];
 
     for (let r = 0; r < totalR - 1; r++) {
-      // Never bridge an air-gap plane across disjoint branch starts or multi-tube joins!
+      // Never bridge an air-gap plane across disjoint branch starts, multi-tube joins, or secondary surface edges!
       const nextRd = this.graph.rounds[r + 1];
-      if (nextRd?.branch?.isBranchStart || (nextRd?.branch?.joinSourceRounds?.length ?? 0) >= 2) {
+      if (
+        nextRd?.branch?.isBranchStart ||
+        (nextRd?.branch?.joinSourceRounds?.length ?? 0) >= 2 ||
+        nextRd?.surfaceAttachRound !== undefined ||
+        this.graph.rounds[r]?.surfaceAttachRound !== undefined
+      ) {
         continue;
       }
       const rowA = r * ringSegs;
@@ -1399,11 +1404,31 @@ export class CrochetScene3D {
           this.tmpU.subVectors(this.tmpPos, this.tmpParent);
         } else {
           if (isRound) {
-            // Pull every Magic Ring (R0 + any parallel branch tip, e.g. both bunny ears!) tightly closed at its own ring center!
-            this.tmpParent.set(roundCx[nd.round], roundCy[nd.round], roundCz[nd.round]);
-            this.tmpU.subVectors(this.tmpPos, this.tmpParent);
-            if (this.tmpU.lengthSq() < 1e-4) {
-              this.tmpU.set(0, 0, 1);
+            const rdMeta = this.graph.rounds[nd.round];
+            if (nd.code === "CH" && nd.round > 0) {
+              // Inline chain-space arch (e.g. `1ch` inside a star shell `(F, 1ch, E, 1ch, F)`):
+              // Keep compactly perched along the outer rim bridging its flanking stitches instead of stretching back to center!
+              const rx = this.tmpPos.x - roundCx[nd.round];
+              const rz = this.tmpPos.z - roundCz[nd.round];
+              const rLen = Math.hypot(rx, rz) || 1;
+              this.tmpU.set(rx / rLen, 0, rz / rLen).multiplyScalar(0.55);
+              this.tmpParent.copy(this.tmpPos).sub(this.tmpU);
+            } else if (rdMeta?.chainRingSize) {
+              // Chain-Ring start (`8ch引拔成环`): leave an authentic open central eyelet hole instead of pinching shut!
+              const rx = this.tmpPos.x - roundCx[nd.round];
+              const ry = this.tmpPos.y - roundCy[nd.round];
+              const rz = this.tmpPos.z - roundCz[nd.round];
+              const rLen = Math.hypot(rx, ry, rz) || 1;
+              const postPull = Math.min(nd.height * 0.92, rLen * 0.72);
+              this.tmpU.set(rx / rLen, ry / rLen, rz / rLen).multiplyScalar(postPull);
+              this.tmpParent.copy(this.tmpPos).sub(this.tmpU);
+            } else {
+              // Pull every Magic Ring (R0 + any parallel branch tip, e.g. both bunny ears!) tightly closed at its own ring center!
+              this.tmpParent.set(roundCx[nd.round], roundCy[nd.round], roundCz[nd.round]);
+              this.tmpU.subVectors(this.tmpPos, this.tmpParent);
+              if (this.tmpU.lengthSq() < 1e-4) {
+                this.tmpU.set(0, 0, 1);
+              }
             }
           } else {
             this.tmpU.set(0, 0.72, 0);
@@ -1461,6 +1486,8 @@ export class CrochetScene3D {
             ? 1.92
             : archetype === "hdc"
             ? 1.46
+            : archetype === "puff"
+            ? 1.44
             : archetype === "tr"
             ? 2.55
             : archetype === "sl" || archetype === "ch"
@@ -1472,6 +1499,11 @@ export class CrochetScene3D {
         const scaleX = stitchWidth * (1.06 + (plump - 1) * 0.22) * popScale;
         const scaleY = (postHeight / authoredH) * 1.04 * popScale;
         const scaleZ = clampedNormalBase * popScale;
+
+        // Spike stitch (`下拉短针`): nudge subtly outward along +N so the long leg wraps cleanly OVER the R-1 row!
+        if (nd.isSpike) {
+          this.tmpParent.addScaledVector(this.tmpN, 0.08 * plump);
+        }
 
         this.tmpBasis.makeBasis(
           this.tmpT.multiplyScalar(scaleX),

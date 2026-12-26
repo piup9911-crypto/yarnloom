@@ -472,6 +472,63 @@ function buildTrGeometry(): THREE.BufferGeometry {
   ]);
 }
 
+/** Puff / Bobble Cluster Stitch (枣形针 / PUFF / PUFFA, true physical H = 1.44):
+ * Three plump bowed cotton strands pinched together at base & crown into a tactile raised berry puff! */
+function buildPuffGeometry(): THREE.BufferGeometry {
+  const r = 0.235;
+  const H = 1.44;
+  return mergeStrands([
+    // Center raised plump puff belly
+    makePlumpYarnArc(
+      [
+        [0.0, 0.06, 0.04],
+        [0.0, H * 0.45, 0.44],
+        [0.0, H * 0.72, 0.36],
+        [0.0, H * 0.94, 0.06]
+      ],
+      r * 1.08,
+      11,
+      7
+    ),
+    // Left bowed petal strand
+    makePlumpYarnArc(
+      [
+        [-0.08, 0.06, 0.02],
+        [-0.36, H * 0.44, 0.30],
+        [-0.28, H * 0.72, 0.24],
+        [-0.08, H * 0.94, 0.05]
+      ],
+      r * 1.02,
+      11,
+      7
+    ),
+    // Right bowed petal strand
+    makePlumpYarnArc(
+      [
+        [0.08, 0.06, 0.02],
+        [0.36, H * 0.44, 0.30],
+        [0.28, H * 0.72, 0.24],
+        [0.08, H * 0.94, 0.05]
+      ],
+      r * 1.02,
+      11,
+      7
+    ),
+    // Rear backing cushion
+    makePlumpYarnArc(
+      [
+        [-0.32, H * 0.46, -0.14],
+        [0.0, H * 0.50, -0.22],
+        [0.32, H * 0.46, -0.14]
+      ],
+      r * 0.94,
+      8,
+      6
+    ),
+    ...buildTopBraidArcs(r * 0.92, H - 0.06)
+  ]);
+}
+
 /** Chain / Slip Stitch (CH / SL, true physical H = 0.55) */
 function buildChainGeometry(): THREE.BufferGeometry {
   const r = 0.19;
@@ -528,6 +585,7 @@ export function createStitchGeometryLibrary(): StitchGeometryLibrary {
     fpdc: buildFpdcGeometry(),
     bpdc: buildBpdcGeometry(),
     tr: buildTrGeometry(),
+    puff: buildPuffGeometry(),
     sl: buildChainGeometry(),
     ch: buildChainGeometry()
   };

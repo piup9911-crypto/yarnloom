@@ -538,9 +538,11 @@ export function buildSolidKnitClothMesh(opts: SolidKnitClothOptions): THREE.Mesh
   const s01 = new Float32Array(9);
 
   // 1. Magic-Ring Top Caps (R0 + every parallel branch start, e.g. twin bunny ear tips!)
+  // Skip closing R0 when it starts from an open Chain Ring (`8ch引拔成环`)!
   if (isRoundMode && limitR >= 1 && (opts.closeTopCap ?? true)) {
     for (let capR = 0; capR < limitR; capR++) {
       if (capR !== 0 && !graph.rounds[capR]?.branch?.isBranchStart) continue;
+      if (graph.rounds[capR]?.chainRingSize) continue;
       const r0 = graph.roundRanges[capR];
       if (!r0 || r0.count < 3) continue;
       let cx = 0, cy = 0, cz = 0, cnx = 0, cny = 0, cnz = 0, cr = 0, cg = 0, cb = 0;
@@ -607,8 +609,14 @@ export function buildSolidKnitClothMesh(opts: SolidKnitClothOptions): THREE.Mesh
 
   // 2. Round-to-Round Continuous 1-Stitch-Per-Tile Bands
   for (let r = 1; r < limitR; r++) {
-    // Skip disjoint branch start (already capped independently above!)
-    if (graph.rounds[r]?.branch?.isBranchStart) continue;
+    // Skip disjoint branch start (already capped independently above!) and secondary surface edges (e.g. R3 rim trim!)
+    if (
+      graph.rounds[r]?.branch?.isBranchStart ||
+      graph.rounds[r]?.surfaceAttachRound !== undefined ||
+      graph.rounds[r - 1]?.surfaceAttachRound !== undefined
+    ) {
+      continue;
+    }
 
     const curRg = graph.roundRanges[r];
     const joinParents = graph.joinOrderedParents?.[r];
@@ -756,8 +764,11 @@ export function buildSolidKnitClothMesh(opts: SolidKnitClothOptions): THREE.Mesh
     }
   }
 
-  // 3. Seal Last Round
-  const lastR = limitR - 1;
+  // 3. Seal Last Main Round (skip trailing secondary surface edge trim rounds!)
+  let lastR = limitR - 1;
+  while (lastR > 0 && graph.rounds[lastR]?.surfaceAttachRound !== undefined) {
+    lastR--;
+  }
   const lastRg = graph.roundRanges[lastR];
   const lastIsOpen = !isRoundMode || lastR >= firstPartial;
 

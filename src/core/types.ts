@@ -2,7 +2,7 @@ export type NotationSystem = "cn" | "us" | "uk";
 export type LoopModifier = "both" | "blo" | "flo";
 export type ConstructionMode = "round" | "flat";
 export type YarnStyle = "yu" | "yo";
-export type StitchArchetype = "sc" | "hdc" | "dc" | "fpdc" | "bpdc" | "tr" | "sl" | "ch";
+export type StitchArchetype = "sc" | "hdc" | "dc" | "fpdc" | "bpdc" | "tr" | "sl" | "ch" | "puff";
 
 export type StitchCode =
   | "X"
@@ -21,7 +21,11 @@ export type StitchCode =
   | "E"
   | "EV"
   | "SL"
-  | "CH";
+  | "CH"
+  | "K"
+  | "SPK"
+  | "PUFF"
+  | "PUFFA";
 
 export type StitchKind = StitchCode;
 
@@ -53,6 +57,8 @@ export interface StitchSpec {
   postOffset: -1 | 0 | 1;
   /** True for tall yarn-over stitches (F/FPDC/BPDC/E) whose width does not narrow under SC YU/YO toggle */
   independentWidth?: boolean;
+  /** How many rounds down this stitch anchors its parent post (1 = normal previous round, 2 = spike stitch `下拉短针`) */
+  parentRoundDelta?: number;
   cn: string;
   us: string;
   uk: string;
@@ -64,6 +70,8 @@ export interface StitchOp {
   code: StitchCode;
   loopMod: LoopModifier;
   color?: string;
+  /** Non-zero group ID when multiple ops are worked into the SAME single parent stitch / chain-space (Shell Cluster) */
+  shellGroupId?: number;
   source?: PatternSourceSpan;
   repeatGroup?: RepeatGroupSpan;
 }
@@ -99,6 +107,15 @@ export interface ParsedLine {
   isTurnedPartial?: boolean;
   defaultLoopMod: LoopModifier;
   branch?: RoundBranchInfo;
+  /** Initial starting parent cursor shift (e.g. `引拔过渡到第二针` -> 1) */
+  startParentOffset?: number;
+  /** Chain-ring start size when R1 starts with `8ch引拔成环` (preserves open center ring hole!) */
+  chainRingSize?: number;
+  /** Oval foundation chain length (e.g. `5ch（回到倒数第二个单山钩）` -> oval stadium ring!) */
+  ovalChainLength?: number;
+  /** Secondary surface edge round attached to an earlier round's leftover loops (e.g. `在R3留下的半针钩一圈引拔`) */
+  surfaceAttachRound?: number;
+  surfaceAttachLoop?: LoopModifier;
 }
 
 export type ParsedRound = ParsedLine;
@@ -144,6 +161,10 @@ export interface StitchNode {
   siblingIndex: number;
   siblingCount: number;
   rowDirection: 1 | -1;
+  /** True for spike stitches (`下拉短针`) whose post anchors 2 rounds below over the outer face */
+  isSpike?: boolean;
+  /** Shared cluster id for stitches worked into the same parent stitch/chain-space */
+  shellGroupId?: number;
   sourceLineIndex?: number;
   sourceCharStart?: number;
   sourceCharEnd?: number;

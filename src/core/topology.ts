@@ -45,6 +45,9 @@ export function buildTopology(parsed: ParseResult): TopologyGraph {
 
     if (r === 0 || rd.branch?.isBranchStart) {
       orderedPrev = [];
+    } else if (rd.surfaceAttachRound !== undefined) {
+      // Secondary surface edge attached to an earlier round's leftover loops (e.g. R3 FLO slip-stitch trim!)
+      orderedPrev = roundNodeIds[rd.surfaceAttachRound] ?? [];
     } else if (joinSources && joinSources.length >= 2) {
       hasBranchJoin = true;
       branchJoinMap[r] = [...joinSources];
@@ -90,29 +93,89 @@ export function buildTopology(parsed: ParseResult): TopologyGraph {
       orderedPrev = parsed.mode === "flat" && r > 0 ? [...prevIds].reverse() : prevIds;
     }
 
-    let parentCursor = 0;
+    // Precompute total emitted stitch count per Same-Stitch Shell Cluster so sibling fan indexing spans the whole shell!
+    const shellTotalOut = new Map<number, number>();
+    const shellEmitted = new Map<number, number>();
+    const shellParentMap = new Map<number, number[]>();
+    for (const op of rd.ops) {
+      if (op.shellGroupId !== undefined) {
+        const spec = STITCH_CATALOG[op.code];
+        shellTotalOut.set(op.shellGroupId, (shellTotalOut.get(op.shellGroupId) ?? 0) + spec.outCount);
+      }
+    }
+
+    let parentCursor = rd.startParentOffset ?? 0;
 
     for (let opIdx = 0; opIdx < rd.ops.length; opIdx++) {
       const op = rd.ops[opIdx];
       const spec = STITCH_CATALOG[op.code];
       const parents: number[] = [];
 
-      if (orderedPrev.length > 0 && spec.inCount > 0) {
-        for (let c = 0; c < spec.inCount; c++) {
-          const pIdx =
-            parsed.mode === "round"
-              ? (parentCursor + c) % orderedPrev.length
-              : Math.min(orderedPrev.length - 1, parentCursor + c);
-          parents.push(orderedPrev[pIdx]);
+      if (orderedPrev.length > 0) {
+        if (op.shellGroupId !== undefined) {
+          // Same-stitch Shell Cluster: all ops in this cluster share ONE single parent stitch/chain-space!
+          // Inline `CH` spaces inside a shell (e.g. `(F, 1ch, E, 1ch, F)`) float cleanly at the top rim
+          // between tall legs without a short vertical post pulling them down to the base round!
+          let shared = shellParentMap.get(op.shellGroupId);
+          if (!shared) {
+            const pIdx =
+              parsed.mode === "round"
+                ? ((parentCursor % orderedPrev.length) + orderedPrev.length) % orderedPrev.length
+                : Math.min(orderedPrev.length - 1, parentCursor);
+            shared = [orderedPrev[pIdx]];
+            shellParentMap.set(op.shellGroupId, shared);
+            parentCursor += 1;
+          }
+          if (op.code !== "CH") {
+            parents.push(...shared);
+          }
+        } else if (spec.inCount > 0) {
+          const spikeDelta = spec.parentRoundDelta ?? 1;
+          const canSpikeTwoDown =
+            spikeDelta >= 2 &&
+            r >= 2 &&
+            !rd.branch?.joinSourceRounds &&
+            !parsed.rounds[r - 1]?.branch?.isBranchStart &&
+            roundNodeIds[r - 2]?.length > 0;
+          if (canSpikeTwoDown) {
+            // Spike stitch (`下拉短针`): advances R-1 cursor by 1, but anchors its vertical post 2 rounds down into R-2!
+            const grandIds = roundNodeIds[r - 2];
+            const prevIdxMod =
+              ((parentCursor % orderedPrev.length) + orderedPrev.length) % orderedPrev.length;
+            const grandIdx = Math.min(
+              grandIds.length - 1,
+              Math.floor((prevIdxMod / Math.max(1, orderedPrev.length)) * grandIds.length)
+            );
+            parents.push(grandIds[grandIdx]);
+            parentCursor += spec.inCount;
+          } else {
+            for (let c = 0; c < spec.inCount; c++) {
+              const rawIdx = parentCursor + c;
+              const pIdx =
+                parsed.mode === "round"
+                  ? ((rawIdx % orderedPrev.length) + orderedPrev.length) % orderedPrev.length
+                  : Math.min(orderedPrev.length - 1, rawIdx);
+              parents.push(orderedPrev[pIdx]);
+            }
+            parentCursor += spec.inCount;
+          }
         }
-        parentCursor += spec.inCount;
       }
+
+      // Skip stitch (`K` / `sk`): consumed parent cursor above, emits 0 stitch nodes!
+      if (spec.outCount === 0) continue;
 
       const sourceLineIndex = op.source?.lineIndex ?? rd.sourceLineIndex ?? rd.lineIndex;
       const repeat = op.repeatGroup;
+      const clusterSize = op.shellGroupId !== undefined ? shellTotalOut.get(op.shellGroupId) ?? spec.outCount : spec.outCount;
 
       for (let s = 0; s < spec.outCount; s++) {
         const id = nodes.length;
+        let sibIdx = s;
+        if (op.shellGroupId !== undefined) {
+          sibIdx = shellEmitted.get(op.shellGroupId) ?? 0;
+          shellEmitted.set(op.shellGroupId, sibIdx + 1);
+        }
         const node: StitchNode = {
           id,
           round: r,
@@ -129,9 +192,11 @@ export function buildTopology(parsed: ParseResult): TopologyGraph {
           parents: parents.slice(),
           opIndex: opIdx,
           opIndexInRound: opIdx,
-          siblingIndex: s,
-          siblingCount: spec.outCount,
+          siblingIndex: sibIdx,
+          siblingCount: clusterSize,
           rowDirection,
+          ...(spec.parentRoundDelta && spec.parentRoundDelta >= 2 ? { isSpike: true } : {}),
+          ...(op.shellGroupId !== undefined ? { shellGroupId: op.shellGroupId } : {}),
           sourceLineIndex
         };
 

@@ -15,8 +15,8 @@ describe("Validator, topology graph & built-in presets", () => {
     expect(errors[0].messageZh).toContain("12");
   });
 
-  it("verifies all 10 built-in presets parse cleanly with zero errors and valid topology", () => {
-    expect(PATTERN_PRESETS).toHaveLength(10);
+  it("verifies all 11 built-in presets parse cleanly with zero errors and valid topology", () => {
+    expect(PATTERN_PRESETS).toHaveLength(11);
     for (const preset of PATTERN_PRESETS) {
       const validated = validateParsedPattern(
         parsePattern(preset.patternCn, "cn", preset.baseColor)
@@ -34,9 +34,14 @@ describe("Validator, topology graph & built-in presets", () => {
         if (nd.round > 0 && nd.code !== "CH" && !graph.rounds[nd.round]?.branch?.isBranchStart) {
           expect(nd.parents.length).toBeGreaterThan(0);
           const allowedParents = graph.branchJoinMap?.[nd.round];
+          const surfaceAttach = graph.rounds[nd.round]?.surfaceAttachRound;
           for (const p of nd.parents) {
             if (allowedParents) {
               expect(allowedParents).toContain(graph.nodes[p].round);
+            } else if (surfaceAttach !== undefined) {
+              expect(graph.nodes[p].round).toBe(surfaceAttach);
+            } else if (nd.isSpike && nd.round >= 2) {
+              expect(graph.nodes[p].round).toBe(nd.round - 2);
             } else {
               expect(graph.nodes[p].round).toBe(nd.round - 1);
             }

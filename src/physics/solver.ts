@@ -171,6 +171,9 @@ export class YarnPhysicsSolver {
     this.buildConstraints(graph);
 
     for (let r = 0; r < graph.roundRanges.length; r++) {
+      if (r > 0 && graph.mode === "round") {
+        this.reanchorRoundToLiveParents(graph, r);
+      }
       this.activeRoundLimit = r + 1;
       for (let it = 0; it < 14; it++) {
         this.stepInternal(1, true, false);
@@ -316,15 +319,18 @@ export class YarnPhysicsSolver {
     // so it stands naturally HEAD UP, BELLY DOWN instead of upside-down!
     let maxCnt = 0;
     let maxIdx = 0;
+    let lastMainRoundIdx = totalR - 1;
     for (let r = 0; r < totalR; r++) {
+      if (graph.rounds[r]?.surfaceAttachRound !== undefined) continue;
+      lastMainRoundIdx = r;
       if (graph.roundRanges[r].count > maxCnt) {
         maxCnt = graph.roundRanges[r].count;
         maxIdx = r;
       }
     }
-    const lastCnt = graph.roundRanges[totalR - 1]?.count ?? 0;
+    const lastCnt = graph.roundRanges[lastMainRoundIdx]?.count ?? 0;
     const isClosedDoll = totalR >= 8 && lastCnt <= 8 && lastCnt <= maxCnt * 0.35;
-    this.closedBottomRound = isClosedDoll ? totalR - 1 : -1;
+    this.closedBottomRound = isClosedDoll ? lastMainRoundIdx : -1;
     const isClosedTopDownDoll =
       totalR >= 12 &&
       lastCnt <= Math.max(10, maxCnt * 0.35) &&
@@ -420,6 +426,41 @@ export class YarnPhysicsSolver {
       let waveAmp = 0;
 
       const dirY = this.growDir;
+
+      // Secondary Surface Edge (Phase 3, e.g. `在R3留下的半针钩一圈引拔`):
+      // Seed snugly around the outer edge of `surfaceAttachRound` without advancing the main wall cursor!
+      if (rdInfo?.surfaceAttachRound !== undefined) {
+        const attachRg = graph.roundRanges[rdInfo.surfaceAttachRound];
+        let acx = 0, acz = 0;
+        if (attachRg && attachRg.count > 0) {
+          for (let k = 0; k < attachRg.count; k++) {
+            const ao = (attachRg.start + k) * 3;
+            acx += this.pos[ao];
+            acz += this.pos[ao + 2];
+          }
+          acx /= attachRg.count;
+          acz /= attachRg.count;
+        }
+        for (let k = 0; k < count; k++) {
+          const id = start + k;
+          const nd = graph.nodes[id];
+          const pid = nd.parents[0] ?? (attachRg ? attachRg.start + (k % Math.max(1, attachRg.count)) : 0);
+          const po = pid * 3;
+          const dx = this.pos[po] - acx;
+          const dz = this.pos[po + 2] - acz;
+          const rad = Math.hypot(dx, dz) + 1e-6;
+          const outOff = 0.38 * LhBase;
+          this.setNodePos(
+            id,
+            this.pos[po] + (dx / rad) * outOff,
+            this.pos[po + 1] - dirY * 0.10 * LhBase,
+            this.pos[po + 2] + (dz / rad) * outOff,
+            true
+          );
+        }
+        continue;
+      }
+
       if (isJoinRound && joinSources) {
         // Compute mean Y of all joined source tube rims, then step smoothly into the merged Pair-of-Pants ring!
         let sumY = 0;
@@ -474,9 +515,204 @@ export class YarnPhysicsSolver {
       }
 
       if (isBranchStart) {
-        curR = Math.max(0.50, targetR);
+        // Oval Foundation Chain start (e.g. `5ch（回到倒数第二个单山钩）：V, 2X, [4X], 2X, V`):
+        // Seed stitches evenly along a smooth stadium/oval perimeter instead of a circle!
+        if (rdInfo?.ovalChainLength && rdInfo.ovalChainLength >= 3) {
+          const straightLen = Math.max(1.0, rdInfo.ovalChainLength - 1) * avgW * 0.85;
+          const halfS = straightLen * 0.5;
+          const endR = Math.max(0.55, (count * avgW - 2 * straightLen) / (2 * Math.PI));
+          const semiArc = Math.PI * endR;
+          const totalPerim = 2 * straightLen + 2 * semiArc;
+          for (let k = 0; k < count; k++) {
+            const id = start + k;
+            const s = (k / count) * totalPerim;
+            let ox = 0;
+            let oz = 0;
+            if (s < straightLen) {
+              ox = halfS - s;
+              oz = -endR;
+            } else if (s < straightLen + semiArc) {
+              const a = Math.PI * 0.5 + ((s - straightLen) / semiArc) * Math.PI;
+              ox = -halfS + Math.cos(a) * endR;
+              oz = -Math.sin(a) * endR;
+            } else if (s < 2 * straightLen + semiArc) {
+              ox = -halfS + (s - straightLen - semiArc);
+              oz = endR;
+            } else {
+              const a = -Math.PI * 0.5 + ((s - 2 * straightLen - semiArc) / semiArc) * Math.PI;
+              ox = halfS + Math.cos(a) * endR;
+              oz = -Math.sin(a) * endR;
+            }
+            this.setNodePos(id, axis.cx + ox, 0, axis.cz + oz, true);
+          }
+          const meanOvalR = 0.5 * (halfS + endR + endR);
+          branchState.set(bId, { prevRadius: meanOvalR, prevY: 0, cx: axis.cx, cz: axis.cz });
+          prevRadius = meanOvalR;
+          prevY = 0;
+          continue;
+        }
+        // Chain-Ring start (e.g. `8ch引拔成环，环内钩15F`): preserve an open central ring hole!
+        if (rdInfo?.chainRingSize && rdInfo.chainRingSize >= 3) {
+          const ringHoleR = (rdInfo.chainRingSize * 0.65 * LhBase) / (2 * Math.PI);
+          curR = Math.max(targetR, ringHoleR + stepLen * 0.88);
+        } else {
+          curR = Math.max(0.50, targetR);
+        }
         curY = 0;
       } else {
+        // Measure radial anisotropy of the previous round to detect non-circular star/oval bases!
+        const prevRg = graph.roundRanges[r - 1];
+        let pcx = axis.cx;
+        let pcz = axis.cz;
+        let prevMinR = Infinity;
+        let prevMaxR = 0;
+        if (prevRg && prevRg.count >= 3) {
+          let sx = 0, sz = 0;
+          for (let k = 0; k < prevRg.count; k++) {
+            const po = (prevRg.start + k) * 3;
+            sx += this.pos[po];
+            sz += this.pos[po + 2];
+          }
+          pcx = sx / prevRg.count;
+          pcz = sz / prevRg.count;
+          for (let k = 0; k < prevRg.count; k++) {
+            const po = (prevRg.start + k) * 3;
+            const pr = Math.hypot(this.pos[po] - pcx, this.pos[po + 2] - pcz);
+            if (pr < prevMinR) prevMinR = pr;
+            if (pr > prevMaxR) prevMaxR = pr;
+          }
+        }
+        const prevAnisotropy = prevMinR > 0.15 && prevMinR < Infinity ? prevMaxR / prevMinR : 1.0;
+
+        let hasShellOrSkip = false;
+        let minH = Infinity;
+        let maxH = 0;
+        for (const op of rdInfo.ops) {
+          if (op.code === "K" || op.shellGroupId !== undefined) {
+            hasShellOrSkip = true;
+            break;
+          }
+        }
+        for (let k = 0; k < count; k++) {
+          const nd = graph.nodes[start + k];
+          if (nd.code !== "CH") {
+            if (nd.height < minH) minH = nd.height;
+            if (nd.height > maxH) maxH = nd.height;
+          }
+        }
+        const hasSharpHeightMix = minH < Infinity && maxH - minH > 0.55;
+
+        // Case A: Non-circular vertical wall (e.g. BLO 90° fold on star base, or basket walls R5..R10 & oval walls):
+        // Preserve the exact star/oval perimeter instead of crushing back into a plain cylinder!
+        if (
+          prevAnisotropy > 1.12 &&
+          (isBloRound || (!hasShellOrSkip && !hasSharpHeightMix && count <= prevRg.count))
+        ) {
+          curY = prevY + dirY * stepLen * 0.96;
+          const seeded = new Uint8Array(count);
+          let sumRad = 0;
+          for (let k = 0; k < count; k++) {
+            const id = start + k;
+            const nd = graph.nodes[id];
+            if (nd.parents.length === 0) continue;
+            let px = 0, pz = 0;
+            for (const pid of nd.parents) {
+              px += this.pos[pid * 3];
+              pz += this.pos[pid * 3 + 2];
+            }
+            px /= nd.parents.length;
+            pz /= nd.parents.length;
+            this.setNodePos(id, px, curY, pz, true);
+            seeded[k] = 1;
+            sumRad += Math.hypot(px - pcx, pz - pcz);
+          }
+          for (let k = 0; k < count; k++) {
+            if (seeded[k]) continue;
+            let prevK = (k - 1 + count) % count;
+            let nextK = (k + 1) % count;
+            while (!seeded[prevK] && prevK !== k) prevK = (prevK - 1 + count) % count;
+            while (!seeded[nextK] && nextK !== k) nextK = (nextK + 1) % count;
+            const oP = (start + prevK) * 3;
+            const oN = (start + nextK) * 3;
+            const mx = 0.5 * (this.pos[oP] + this.pos[oN]);
+            const mz = 0.5 * (this.pos[oP + 2] + this.pos[oN + 2]);
+            this.setNodePos(start + k, mx, curY, mz, true);
+            sumRad += Math.hypot(mx - pcx, mz - pcz);
+          }
+          const meanWallR = Math.max(0.5, sumRad / Math.max(1, count));
+          branchState.set(bId, { prevRadius: meanWallR, prevY: curY, cx: pcx, cz: pcz });
+          prevRadius = meanWallR;
+          prevY = curY;
+          continue;
+        }
+
+        // Case B: Non-circular flat radial expansion (Star shells `5【Fv, (F, 1ch, E, 1ch, F), Fv】`,
+        // `锁针洞3F` + `k2` valleys, or oval base increases): seed every stitch outward from its exact parent
+        // by its true stitch height so star points (`E`) & valleys (`k2`) emerge organically!
+        if (!isBloRound && (hasShellOrSkip || (prevAnisotropy > 1.15 && count > prevRg.count))) {
+          curY = prevY;
+          const seeded = new Uint8Array(count);
+          let sumRad = 0;
+          for (let k = 0; k < count; k++) {
+            const id = start + k;
+            const nd = graph.nodes[id];
+            if (nd.parents.length === 0) continue;
+            let px = 0, pz = 0;
+            for (const pid of nd.parents) {
+              px += this.pos[pid * 3];
+              pz += this.pos[pid * 3 + 2];
+            }
+            px /= nd.parents.length;
+            pz /= nd.parents.length;
+            const dx = px - pcx;
+            const dz = pz - pcz;
+            const pRad = Math.hypot(dx, dz) + 1e-6;
+            const ux = dx / pRad;
+            const uz = dz / pRad;
+            const reach = nd.height * LhBase * 0.94;
+            const sibFrac =
+              nd.siblingCount > 1 ? nd.siblingIndex - (nd.siblingCount - 1) * 0.5 : 0;
+            // Fan siblings smoothly counter-clockwise (matching negative-Z azimuth convention)
+            const dAng =
+              sibFrac * Math.min(0.20, (0.88 * LhBase) / Math.max(1.2, pRad + reach));
+            const ca = Math.cos(dAng);
+            const sa = Math.sin(dAng);
+            // Rotate (ux, uz) by +dAng in CCW `(x, -z)` plane
+            const rx = ux * ca + uz * sa;
+            const rz = -ux * sa + uz * ca;
+            const nx = px + rx * reach;
+            const nz = pz + rz * reach;
+            this.setNodePos(id, nx, curY, nz, true);
+            seeded[k] = 1;
+            sumRad += Math.hypot(nx - pcx, nz - pcz);
+          }
+          // Place inline `CH` arches cleanly between their flanking tall stitches
+          for (let k = 0; k < count; k++) {
+            if (seeded[k]) continue;
+            let prevK = (k - 1 + count) % count;
+            let nextK = (k + 1) % count;
+            while (!seeded[prevK] && prevK !== k) prevK = (prevK - 1 + count) % count;
+            while (!seeded[nextK] && nextK !== k) nextK = (nextK + 1) % count;
+            const oP = (start + prevK) * 3;
+            const oN = (start + nextK) * 3;
+            let mx = 0.5 * (this.pos[oP] + this.pos[oN]);
+            let mz = 0.5 * (this.pos[oP + 2] + this.pos[oN + 2]);
+            const mdx = mx - pcx;
+            const mdz = mz - pcz;
+            const mRad = Math.hypot(mdx, mdz) + 1e-6;
+            mx += (mdx / mRad) * 0.14 * LhBase;
+            mz += (mdz / mRad) * 0.14 * LhBase;
+            this.setNodePos(start + k, mx, curY, mz, true);
+            sumRad += Math.hypot(mx - pcx, mz - pcz);
+          }
+          const meanFlatR = Math.max(0.5, sumRad / Math.max(1, count));
+          if (meanFlatR > maxWallR) maxWallR = meanFlatR;
+          branchState.set(bId, { prevRadius: meanFlatR, prevY: curY, cx: pcx, cz: pcz });
+          prevRadius = meanFlatR;
+          prevY = curY;
+          continue;
+        }
+
         const dr = targetR - prevRadius;
         if (isBloRound) {
           curR = prevRadius * 0.99;
@@ -569,6 +805,186 @@ export class YarnPhysicsSolver {
     this.naturalWallRadius = maxWallR;
   }
 
+  /**
+   * During progressive round-by-round growth in `loadTopology`, re-anchors a non-circular /
+   * BLO-wall / secondary-edge round onto the LIVE settled positions of its parents so that
+   * expanding flat star/shell bases NEVER leave upper vertical walls stranded inside the base!
+   */
+  private reanchorRoundToLiveParents(graph: TopologyGraph, r: number): void {
+    const rdInfo = graph.rounds[r];
+    const rg = graph.roundRanges[r];
+    if (!rdInfo || !rg || rg.count === 0) return;
+    // Never interfere with pre-aligned multi-tube branch/join geometry (e.g. twin-ear bunny)!
+    if (graph.hasBranchJoin) return;
+    if (rdInfo.branch?.isBranchStart || (rdInfo.branch?.joinSourceRounds?.length ?? 0) >= 2) return;
+
+    const LhBase = this.baseHeight * this.params.tension;
+    const dirY = this.growDir;
+    const { start, count } = rg;
+
+    // 1. Secondary Surface Edge (`在R3留下的半针钩一圈引拔`): hug LIVE settled `surfaceAttachRound`!
+    if (rdInfo.surfaceAttachRound !== undefined) {
+      const attachRg = graph.roundRanges[rdInfo.surfaceAttachRound];
+      if (!attachRg || attachRg.count === 0) return;
+      let acx = 0, acz = 0;
+      for (let k = 0; k < attachRg.count; k++) {
+        const ao = (attachRg.start + k) * 3;
+        acx += this.pos[ao];
+        acz += this.pos[ao + 2];
+      }
+      acx /= attachRg.count;
+      acz /= attachRg.count;
+      for (let k = 0; k < count; k++) {
+        const id = start + k;
+        const nd = graph.nodes[id];
+        const pid = nd.parents[0] ?? attachRg.start + (k % attachRg.count);
+        const po = pid * 3;
+        const dx = this.pos[po] - acx;
+        const dz = this.pos[po + 2] - acz;
+        const rad = Math.hypot(dx, dz) + 1e-6;
+        const outOff = 0.38 * LhBase;
+        this.setNodePos(
+          id,
+          this.pos[po] + (dx / rad) * outOff,
+          this.pos[po + 1] - dirY * 0.10 * LhBase,
+          this.pos[po + 2] + (dz / rad) * outOff,
+          true
+        );
+      }
+      return;
+    }
+
+    const prevRg = graph.roundRanges[r - 1];
+    if (!prevRg || prevRg.count < 3) return;
+
+    let pcx = 0, pcy = 0, pcz = 0;
+    for (let k = 0; k < prevRg.count; k++) {
+      const po = (prevRg.start + k) * 3;
+      pcx += this.pos[po];
+      pcy += this.pos[po + 1];
+      pcz += this.pos[po + 2];
+    }
+    pcx /= prevRg.count;
+    pcy /= prevRg.count;
+    pcz /= prevRg.count;
+
+    let prevMinR = Infinity;
+    let prevMaxR = 0;
+    for (let k = 0; k < prevRg.count; k++) {
+      const po = (prevRg.start + k) * 3;
+      const pr = Math.hypot(this.pos[po] - pcx, this.pos[po + 2] - pcz);
+      if (pr < prevMinR) prevMinR = pr;
+      if (pr > prevMaxR) prevMaxR = pr;
+    }
+    const prevAnisotropy = prevMinR > 0.15 && prevMinR < Infinity ? prevMaxR / prevMinR : 1.0;
+
+    let bloCount = 0;
+    let avgH = 0;
+    let hasShellOrSkip = false;
+    for (const op of rdInfo.ops) {
+      if (op.code === "K" || op.shellGroupId !== undefined) {
+        hasShellOrSkip = true;
+        break;
+      }
+    }
+    for (let k = 0; k < count; k++) {
+      const nd = graph.nodes[start + k];
+      if (nd.loopMod === "blo") bloCount++;
+      avgH += nd.height;
+    }
+    avgH /= count;
+    const isBloRound = bloCount > count * 0.5;
+    const stepLen = avgH * LhBase;
+
+    // 2. Non-circular / BLO vertical wall (R4 BLO crease + R5..R10 star/oval basket walls):
+    // Re-anchor every stitch cleanly vertically above its LIVE settled parent!
+    if (isBloRound || (prevAnisotropy > 1.12 && !hasShellOrSkip && count <= prevRg.count)) {
+      const curY = pcy + dirY * stepLen * 0.98;
+      const seeded = new Uint8Array(count);
+      for (let k = 0; k < count; k++) {
+        const id = start + k;
+        const nd = graph.nodes[id];
+        if (nd.parents.length === 0) continue;
+        let px = 0, pz = 0;
+        for (const pid of nd.parents) {
+          px += this.pos[pid * 3];
+          pz += this.pos[pid * 3 + 2];
+        }
+        px /= nd.parents.length;
+        pz /= nd.parents.length;
+        this.setNodePos(id, px, curY, pz, true);
+        seeded[k] = 1;
+      }
+      for (let k = 0; k < count; k++) {
+        if (seeded[k]) continue;
+        let prevK = (k - 1 + count) % count;
+        let nextK = (k + 1) % count;
+        while (!seeded[prevK] && prevK !== k) prevK = (prevK - 1 + count) % count;
+        while (!seeded[nextK] && nextK !== k) nextK = (nextK + 1) % count;
+        const oP = (start + prevK) * 3;
+        const oN = (start + nextK) * 3;
+        this.setNodePos(
+          start + k,
+          0.5 * (this.pos[oP] + this.pos[oN]),
+          curY,
+          0.5 * (this.pos[oP + 2] + this.pos[oN + 2]),
+          true
+        );
+      }
+      return;
+    }
+
+    // 3. Non-circular flat shell/skip expansion (e.g. R3 star points on settled R2):
+    if (hasShellOrSkip || (prevAnisotropy > 1.15 && count > prevRg.count)) {
+      const seeded = new Uint8Array(count);
+      for (let k = 0; k < count; k++) {
+        const id = start + k;
+        const nd = graph.nodes[id];
+        if (nd.parents.length === 0) continue;
+        let px = 0, pz = 0;
+        for (const pid of nd.parents) {
+          px += this.pos[pid * 3];
+          pz += this.pos[pid * 3 + 2];
+        }
+        px /= nd.parents.length;
+        pz /= nd.parents.length;
+        const dx = px - pcx;
+        const dz = pz - pcz;
+        const pRad = Math.hypot(dx, dz) + 1e-6;
+        const ux = dx / pRad;
+        const uz = dz / pRad;
+        const reach = nd.height * LhBase * 0.94;
+        const sibFrac =
+          nd.siblingCount > 1 ? nd.siblingIndex - (nd.siblingCount - 1) * 0.5 : 0;
+        const dAng =
+          sibFrac * Math.min(0.20, (0.86 * LhBase) / Math.max(1.2, pRad + reach));
+        const ca = Math.cos(dAng);
+        const sa = Math.sin(dAng);
+        const rx = ux * ca + uz * sa;
+        const rz = -ux * sa + uz * ca;
+        this.setNodePos(id, px + rx * reach, pcy, pz + rz * reach, true);
+        seeded[k] = 1;
+      }
+      for (let k = 0; k < count; k++) {
+        if (seeded[k]) continue;
+        let prevK = (k - 1 + count) % count;
+        let nextK = (k + 1) % count;
+        while (!seeded[prevK] && prevK !== k) prevK = (prevK - 1 + count) % count;
+        while (!seeded[nextK] && nextK !== k) nextK = (nextK + 1) % count;
+        const oP = (start + prevK) * 3;
+        const oN = (start + nextK) * 3;
+        let mx = 0.5 * (this.pos[oP] + this.pos[oN]);
+        let mz = 0.5 * (this.pos[oP + 2] + this.pos[oN + 2]);
+        const mdx = mx - pcx;
+        const mdz = mz - pcz;
+        const mRad = Math.hypot(mdx, mdz) + 1e-6;
+        mx += (mdx / mRad) * 0.14 * LhBase;
+        mz += (mdz / mRad) * 0.14 * LhBase;
+        this.setNodePos(start + k, mx, pcy, mz, true);
+      }
+    }
+  }
+
   private buildConstraints(graph: TopologyGraph): void {
     const nodes = graph.nodes;
     const isRound = graph.mode === "round";
@@ -576,6 +992,31 @@ export class YarnPhysicsSolver {
     for (let r = 0; r < graph.roundRanges.length; r++) {
       const { start, count } = graph.roundRanges[r];
       if (count === 0) continue;
+      const isSurfaceEdgeRound = graph.rounds[r]?.surfaceAttachRound !== undefined;
+
+      // Measure seeded radial anisotropy of this round so non-circular star/oval walls
+      // do NOT receive horizontal 2-hop straightening springs that pry concave star valleys into a circle!
+      let roundAnisotropy = 1.0;
+      if (isRound && count >= 12 && !isSurfaceEdgeRound) {
+        let rcx = 0, rcz = 0;
+        for (let k = 0; k < count; k++) {
+          const ro = (start + k) * 3;
+          rcx += this.pos[ro];
+          rcz += this.pos[ro + 2];
+        }
+        rcx /= count;
+        rcz /= count;
+        let minRR = Infinity, maxRR = 0;
+        for (let k = 0; k < count; k++) {
+          const ro = (start + k) * 3;
+          const rr = Math.hypot(this.pos[ro] - rcx, this.pos[ro + 2] - rcz);
+          if (rr < minRR) minRR = rr;
+          if (rr > maxRR) maxRR = rr;
+        }
+        if (minRR > 0.15 && minRR < Infinity) {
+          roundAnisotropy = maxRR / minRR;
+        }
+      }
 
       let roundHasPost = false;
       for (let k = 0; k < count; k++) {
@@ -597,11 +1038,15 @@ export class YarnPhysicsSolver {
           const wB = roundHasPost && ndB.code === "F" ? 0.86 : ndB.widthFactor;
           const isClosingRing = isRound && r === this.closedBottomRound;
           const isPreCloseRing = isRound && this.closedBottomRound > 1 && r === this.closedBottomRound - 1;
+          // Inside a dense Same-Stitch Shell Cluster (e.g. `(F, 1ch, E, 1ch, F)` or `锁针洞3F`),
+          // yarn heads pack more compactly side-by-side (~0.76x) instead of blowing the base ring open!
+          const inShellCluster = ndA.shellGroupId !== undefined || ndB.shellGroupId !== undefined;
+          const shellWidthMult = inShellCluster ? 0.76 : 1.0;
           const courseRest = isClosingRing
             ? this.baseHeight * 0.16
             : isPreCloseRing
             ? this.baseHeight * 0.5 * (wA + wB) * 0.66
-            : this.baseHeight * 0.5 * (wA + wB);
+            : this.baseHeight * 0.5 * (wA + wB) * shellWidthMult;
           const styleScale = !isClosingRing && !ndA.independentWidth && !ndB.independentWidth;
           const eIdx = this.edges.length;
           this.edges.push({
@@ -632,22 +1077,59 @@ export class YarnPhysicsSolver {
             ndA.parents.length > 0 &&
             nodes[start + ((k + 2) % count)].parents.length > 0 &&
             nodes[ndA.parents[0]].round !== nodes[nodes[start + ((k + 2) % count)].parents[0]].round;
-          if (hasNext2 && !crossesBranchValley) {
+          if (hasNext2 && !crossesBranchValley && !isSurfaceEdgeRound && roundAnisotropy <= 1.12) {
             const c = isRound ? start + ((k + 2) % count) : a + 2;
-            this.bendConstraints.push({
-              a,
-              b: c,
-              rest: courseRest * 1.98,
-              latOffset: 0,
-              isCourse: true,
-              styleWidthScale: styleScale
-            });
+            const oa = a * 3;
+            const oc = c * 3;
+            const seededChord = Math.hypot(
+              this.pos[oc] - this.pos[oa],
+              this.pos[oc + 1] - this.pos[oa + 1],
+              this.pos[oc + 2] - this.pos[oa + 2]
+            );
+            const effW = styleScale
+              ? getStyleMechanics(this.params.yarnStyle).widthRatio * this.params.tension
+              : this.params.tension;
+            const straightChord = courseRest * 1.98 * effW;
+            if (seededChord >= straightChord * 0.84) {
+              this.bendConstraints.push({
+                a,
+                b: c,
+                rest: courseRest * 1.98,
+                latOffset: 0,
+                isCourse: true,
+                styleWidthScale: styleScale
+              });
+            }
           }
 
-          if (ndA.parents.length > 0 && ndB.parents.length > 0 && !isClosingRing) {
-            const pA = ndA.parents[ndA.parents.length - 1];
-            const pB = ndB.parents[0];
-            if (pA !== pB) {
+          if (
+            !isSurfaceEdgeRound &&
+            ndA.parents.length > 0 &&
+            ndB.parents.length > 0 &&
+            !isClosingRing
+          ) {
+            // For spike stitches (`下拉短针`), brace shear diagonally against the wrapped R-1 stitch
+            // so spike-stitch basket walls stay fully X-braced like real woven fabric!
+            const prevRgShear = r > 0 ? graph.roundRanges[r - 1] : null;
+            const resolveShearParent = (nd: StitchNode, takeLast: boolean): number => {
+              if (nd.isSpike && prevRgShear && prevRgShear.count > 0) {
+                const mapped = Math.min(
+                  prevRgShear.count - 1,
+                  Math.floor((nd.indexInRound / Math.max(1, count)) * prevRgShear.count)
+                );
+                return prevRgShear.start + mapped;
+              }
+              return takeLast ? nd.parents[nd.parents.length - 1] : nd.parents[0];
+            };
+            const pA = resolveShearParent(ndA, true);
+            const pB = resolveShearParent(ndB, false);
+            const pARound = nodes[pA].round;
+            const pBRound = nodes[pB].round;
+            // Skip shear bridging across `k2` skipped-parent valleys (`cycParentGap > 1`)!
+            const pRingCnt = graph.roundRanges[pARound]?.count ?? 1;
+            const rawParentGap = Math.abs(nodes[pB].indexInRound - nodes[pA].indexInRound);
+            const cycParentGap = Math.min(rawParentGap, pRingCnt - rawParentGap);
+            if (pA !== pB && pARound === pBRound && cycParentGap <= 1) {
               const postH = 0.5 * (ndA.height + ndB.height) * this.baseHeight;
               // Compute true unfolded horizontal shift of `a` relative to `pA` and `b` relative to `pB`
               // so V increases (+/-0.5W) and A decreases (1.5W span) NEVER suffer phantom shear stretching!
@@ -695,15 +1177,28 @@ export class YarnPhysicsSolver {
         for (let pIdx = 0; pIdx < pCount; pIdx++) {
           const p = ndA.parents[pIdx];
           const pNode = nodes[p];
-          const effHeight = roundHasPost && ndA.code === "F" ? 1.18 : ndA.height;
+          let effHeight = roundHasPost && ndA.code === "F" ? 1.18 : ndA.height;
+          if (isSurfaceEdgeRound) {
+            effHeight = 0.42;
+          } else if (ndA.isSpike && pNode && ndA.round - pNode.round >= 2) {
+            // Spike stitch (`下拉短针`): spans 2 wall rounds (R-2 -> R) cleanly!
+            const midRg = graph.roundRanges[ndA.round - 1];
+            const skippedH = midRg && midRg.count > 0 ? nodes[midRg.start].height : 1.0;
+            effHeight = (ndA.height + skippedH) * 0.98;
+          }
           const postRest = effHeight * this.baseHeight;
-          const postComp = 0.008 + (1 - ndA.postStiffness) * 0.035;
+          const postComp = isSurfaceEdgeRound
+            ? 0.004
+            : 0.008 + (1 - ndA.postStiffness) * 0.035;
           // Exact Pythagorean lateral offset for V/W increases and A/M decreases:
           // guarantees every stitch in the round finishes at the EXACT same vertical height H
           // instead of pulling the course line into a sagging V-notch!
           let latFactor = 0;
           if (isRound && r === this.closedBottomRound) {
             latFactor = 0; // Ultimate Finish pulls closing stitches radially straight into the center point
+          } else if (ndA.shellGroupId !== undefined) {
+            // Fanning star/flower shell: siblings radiate outward from shared parent socket along their own height
+            latFactor = 0;
           } else if (ndA.siblingCount > 1) {
             latFactor = Math.abs(ndA.siblingIndex - (ndA.siblingCount - 1) * 0.5);
           } else if (pCount > 1) {
@@ -723,15 +1218,41 @@ export class YarnPhysicsSolver {
             compliance: postComp,
             styleWidthScale: postWidthStyle
           });
-          if (!(isRound && r === this.closedBottomRound)) {
+          // Spike stitch (`下拉短针`) physically hugs/wraps the skipped R-1 stitch right beneath it:
+          // add a snug vertical coupling link to R-1[k] so the woven wall holds solid vertical cohesion!
+          if (ndA.isSpike && r >= 1 && !isSurfaceEdgeRound) {
+            const prevRgWrap = graph.roundRanges[r - 1];
+            if (prevRgWrap && prevRgWrap.count > 0) {
+              const wrapId =
+                prevRgWrap.start +
+                Math.min(
+                  prevRgWrap.count - 1,
+                  Math.floor((k / Math.max(1, count)) * prevRgWrap.count)
+                );
+              this.edges.push({
+                a,
+                b: wrapId,
+                rest: ndA.height * this.baseHeight,
+                restH: ndA.height * this.baseHeight,
+                latOffset: 0,
+                kind: "post",
+                compliance: 0.012,
+                styleWidthScale: postWidthStyle
+              });
+            }
+          }
+          // Never add a repelling 1D centerline capsule on a spike-stitch (`下拉短针`) post:
+          // its yarn intentionally wraps directly OVER the R-1 course line (zero centerline distance!),
+          // so a repelling capsule would blast R and R-1 apart radially!
+          if (!(isRound && r === this.closedBottomRound) && !isSurfaceEdgeRound && !ndA.isSpike) {
             this.capsules.push({ a, b: p, round: r });
           }
-          if (ndA.loopMod === "both" && ndA.postOffset === 0) {
+          if (ndA.loopMod === "both" && ndA.postOffset === 0 && !ndA.isSpike && !isSurfaceEdgeRound) {
             this.smoothNeighbors[a].push(p);
             this.smoothNeighbors[p].push(a);
           }
 
-          if (pNode && pNode.parents.length > 0) {
+          if (pNode && pNode.parents.length > 0 && !isSurfaceEdgeRound && !ndA.isSpike) {
             const gpCount = pNode.parents.length;
             if (ndA.loopMod === "blo") {
               for (const gp of pNode.parents) {
@@ -1028,8 +1549,10 @@ export class YarnPhysicsSolver {
             }
           };
           // Seal ALL Magic Ring top caps (R0 + every parallel branch start, plump & circular!)
+          // Skip sealing R0 if it starts from an open Chain Ring (`8ch引拔成环`)!
           for (let rIdx = 0; rIdx < Math.min(limit, roundRanges.length); rIdx++) {
             if (rIdx === 0 || graph.rounds[rIdx]?.branch?.isBranchStart) {
+              if (graph.rounds[rIdx]?.chainRingSize) continue;
               const capMult = graph.hasBranchJoin && graph.rounds[rIdx]?.branch?.branchId !== "main" ? 0.62 : 1.0;
               addCapPressure(rIdx, -orientSign, capMult);
             }
@@ -1063,7 +1586,7 @@ export class YarnPhysicsSolver {
           let rcx = 0, rcz = 0;
           for (let k = 0; k < count; k++) {
             const nd = nodes[start + k];
-            if (nd.postOffset !== 0) hasPostStitch = true;
+            if (nd.code === "FPDC" || nd.code === "BPDC") hasPostStitch = true;
             const o = (start + k) * 3;
             rcx += pos[o]; rcz += pos[o + 2];
           }

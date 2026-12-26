@@ -22,6 +22,7 @@ interface AnchoredToken {
   localStart: number;
   localEnd: number;
   repeatGroup?: RepeatGroupSpan;
+  shellGroupId?: number;
 }
 
 function splitLinesWithOffsets(text: string): RawLineSpan[] {
@@ -47,12 +48,20 @@ function maskWithSpaces(str: string, regex: RegExp): string {
   return str.replace(regex, (match) => " ".repeat(match.length));
 }
 
+function isOpenBracket(ch: string): boolean {
+  return ch === "(" || ch === "（" || ch === "[" || ch === "【";
+}
+
+function isCloseBracket(ch: string): boolean {
+  return ch === ")" || ch === "）" || ch === "]" || ch === "】";
+}
+
 function checkBalancedParens(expr: string): boolean {
   let depth = 0;
   for (let i = 0; i < expr.length; i++) {
     const ch = expr[i];
-    if (ch === "(" || ch === "（") depth++;
-    else if (ch === ")" || ch === "）") {
+    if (isOpenBracket(ch)) depth++;
+    else if (isCloseBracket(ch)) {
       depth--;
       if (depth < 0) return false;
     }
@@ -64,8 +73,8 @@ function findMatchingCloseParen(str: string, openIdx: number, endIdx: number): n
   let depth = 0;
   for (let i = openIdx; i < endIdx; i++) {
     const ch = str[i];
-    if (ch === "(" || ch === "（") depth++;
-    else if (ch === ")" || ch === "）") {
+    if (isOpenBracket(ch)) depth++;
+    else if (isCloseBracket(ch)) {
       depth--;
       if (depth === 0) return i;
     }
@@ -78,7 +87,16 @@ function isDelimiterChar(ch: string): boolean {
 }
 
 function isParenChar(ch: string): boolean {
-  return ch === "(" || ch === "（" || ch === ")" || ch === "）";
+  return isOpenBracket(ch) || isCloseBracket(ch);
+}
+
+function parseCnOrArabicNum(raw: string): number {
+  const arabic = parseInt(raw, 10);
+  if (Number.isFinite(arabic)) return arabic;
+  const map: Record<string, number> = {
+    一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10
+  };
+  return map[raw] ?? 1;
 }
 
 function extractColorFromLine(raw: string): string | null {
@@ -92,13 +110,13 @@ function extractColorFromLine(raw: string): string | null {
 }
 
 function detectLoopModifier(raw: string): LoopModifier {
-  if (/\[?\bBLO\b\]?|后半针|内半针/i.test(raw)) return "blo";
-  if (/\[?\bFLO\b\]?|前半针|外半针/i.test(raw)) return "flo";
+  if (/\[?\bBLO\b\]?|后半针|内半针|远离自己的半针/i.test(raw)) return "blo";
+  if (/\[?\bFLO\b\]?|前半针|外半针|靠近自己的半针/i.test(raw)) return "flo";
   return "both";
 }
 
-const POSTFIX_REPEAT_RE = /^\s*(?:\*|x|X|×|组)?\s*(\d+)(?![a-zA-Z\u4e00-\u9fa5])/;
-const PREFIX_REPEAT_RE = /^(\d+)\s*(\*|x|X|×|组)?\s*[（(]/;
+const POSTFIX_REPEAT_RE = /^\s*(?:(?:\*|x|X|×|组|重复)\s*(\d+)\s*次?|(\d+)\s*次|(\d+)(?![a-zA-Z\u4e00-\u9fa5]))/;
+const PREFIX_REPEAT_RE = /^(\d+)\s*(\*|x|X|×|组)?\s*[（(\[【]/;
 
 function scanAnchoredTokens(
   masked: string,
@@ -107,6 +125,8 @@ function scanAnchoredTokens(
   segStart: number,
   segEnd: number,
   inheritedRepeat: RepeatGroupSpan | undefined,
+  inheritedShell: number | undefined,
+  shellCounter: { next: number },
   out: AnchoredToken[],
   depth = 0
 ): void {
@@ -115,13 +135,13 @@ function scanAnchoredTokens(
   let i = segStart;
   while (i < segEnd) {
     const ch = masked[i];
-    if (isDelimiterChar(ch) || ch === ")" || ch === "）") {
+    if (isDelimiterChar(ch) || isCloseBracket(ch)) {
       i++;
       continue;
     }
 
-    // Case 1: Parenthesized group with optional postfix multiplier `(x, v)*6` / `(sc, inc) x 6`
-    if (ch === "(" || ch === "（") {
+    // Case 1: Bracketed group `(...)` / `【...】` / `[...]` with optional postfix multiplier OR same-stitch Shell Cluster!
+    if (isOpenBracket(ch)) {
       const closeIdx = findMatchingCloseParen(masked, i, segEnd);
       if (closeIdx === -1) {
         i++;
@@ -131,7 +151,8 @@ function scanAnchoredTokens(
       const afterClose = masked.slice(closeIdx + 1, segEnd);
       const postfixMatch = afterClose.match(POSTFIX_REPEAT_RE);
       if (postfixMatch) {
-        const count = Math.min(96, Math.max(1, parseInt(postfixMatch[1], 10)));
+        const rawCount = postfixMatch[1] || postfixMatch[2] || postfixMatch[3];
+        const count = Math.min(96, Math.max(1, parseInt(rawCount, 10)));
         const groupLocalEnd = closeIdx + 1 + postfixMatch[0].length;
         const groupStart = lineStart + i;
         const groupEnd = lineStart + groupLocalEnd;
@@ -145,13 +166,33 @@ function scanAnchoredTokens(
             groupEnd,
             groupText
           };
-          scanAnchoredTokens(masked, rawLine, lineStart, i + 1, closeIdx, group, out, depth + 1);
+          scanAnchoredTokens(
+            masked,
+            rawLine,
+            lineStart,
+            i + 1,
+            closeIdx,
+            group,
+            inheritedShell,
+            shellCounter,
+            out,
+            depth + 1
+          );
         }
         i = groupLocalEnd;
         continue;
       }
 
-      // Grouping parens without multiplier: preserve inherited repeat group
+      // Unmultiplied bracket inside a sequence (e.g. `(F, 1ch, E, 1ch, F)` or `[4X]`):
+      // represents a Same-Stitch Shell Cluster worked into ONE single parent stitch!
+      const isSquareBracket = ch === "[" || ch === "【";
+      const hasOuterSiblings =
+        depth > 0 ||
+        masked.slice(segStart, i).trim().length > 0 ||
+        masked.slice(closeIdx + 1, segEnd).trim().length > 0;
+      const clusterShellId =
+        inheritedShell ?? (isSquareBracket || hasOuterSiblings ? shellCounter.next++ : undefined);
+
       scanAnchoredTokens(
         masked,
         rawLine,
@@ -159,6 +200,8 @@ function scanAnchoredTokens(
         i + 1,
         closeIdx,
         inheritedRepeat,
+        clusterShellId,
+        shellCounter,
         out,
         depth + 1
       );
@@ -166,7 +209,7 @@ function scanAnchoredTokens(
       continue;
     }
 
-    // Case 2: Prefix repeat multiplier `6(x, v, x)` / `6*(X, V)` / `16组(1外钩长针+2长针)`
+    // Case 2: Prefix repeat multiplier `6(x, v, x)` / `5【Fv, (F, 1ch, E, 1ch, F), Fv】` / `16组(1外钩长针+2长针)`
     if (ch >= "0" && ch <= "9") {
       const sliceFromI = masked.slice(i, segEnd);
       const prefixMatch = sliceFromI.match(PREFIX_REPEAT_RE);
@@ -201,6 +244,8 @@ function scanAnchoredTokens(
                 openIdx + 1,
                 closeIdx,
                 group,
+                inheritedShell,
+                shellCounter,
                 out,
                 depth + 1
               );
@@ -221,7 +266,8 @@ function scanAnchoredTokens(
       text: rawLine.slice(i, j),
       localStart: i,
       localEnd: j,
-      repeatGroup: inheritedRepeat
+      repeatGroup: inheritedRepeat,
+      ...(inheritedShell !== undefined ? { shellGroupId: inheritedShell } : {})
     });
     i = j;
   }
@@ -358,7 +404,7 @@ export function parsePattern(
       continue;
     }
 
-    if (trimmedLine.startsWith("@")) continue;
+    if (trimmedLine.startsWith("@") && !/^@edge\b/i.test(trimmedLine)) continue;
 
     // 3. Natural Chinese twin-tube repeat & join: e.g. `重复R1-R8，从第一个耳朵第一针引拔相连`
     const cnRepeatJoin = trimmedLine.match(
@@ -396,6 +442,102 @@ export function parsePattern(
         pendingJoin = { sourceBranchIds: lastTwo, bridgeChains: 0 };
         activeBranchId = null;
         pendingBranchStart = false;
+      }
+      continue;
+    }
+
+    // 5a. Phase 3 Secondary Surface Edge (`在R3留下的半针钩一圈引拔` or `@edge R3 FLO: 65SL`)
+    const surfaceEdgeMatch = trimmedLine.match(
+      /^(?:在\s*R?(\d+)\s*留下的(?:外|内|前|后)?半针(?:上)?(?:钩)?一圈\s*(.+)|@edge\s+R?(\d+)\s*(FLO|BLO)?\s*[:：]?\s*(.+))$/i
+    );
+    if (surfaceEdgeMatch && rounds.length > 0) {
+      const targetOneBased = parseInt(surfaceEdgeMatch[1] || surfaceEdgeMatch[3], 10);
+      const targetIdx = Math.max(0, Math.min(rounds.length - 1, targetOneBased - 1));
+      const targetRound = rounds[targetIdx];
+      const targetCount = targetRound?.outCount ?? 0;
+      const edgeLoopRaw = (surfaceEdgeMatch[4] || "").toLowerCase();
+      const attachLoop: LoopModifier =
+        edgeLoopRaw === "blo" ? "blo" : "flo";
+      const stitchSpecRaw = (surfaceEdgeMatch[2] || surfaceEdgeMatch[5] || "SL").trim();
+      const edgeCode = resolveStitchToken(stitchSpecRaw.replace(/^\d+/, ""), notation) ?? "SL";
+      if (targetCount > 0) {
+        const edgeOps: StitchOp[] = [];
+        const span = {
+          lineIndex,
+          charStart: lineStart,
+          charEnd: lineEnd,
+          tokenText: trimmedLine,
+          rawLine
+        };
+        for (let k = 0; k < targetCount; k++) {
+          edgeOps.push({ code: edgeCode, loopMod: attachLoop, source: { ...span } });
+        }
+        const edgeSpec = STITCH_CATALOG[edgeCode];
+        const edgeRoundIdx = rounds.length;
+        totalStitches += targetCount * edgeSpec.outCount;
+        rounds.push({
+          lineIndex,
+          roundIndex: edgeRoundIdx,
+          label: `R${targetOneBased} 补边`,
+          rawText: trimmedLine,
+          sourceLineIndex: lineIndex,
+          sourceRawLine: rawLine,
+          sourceLineStart: lineStart,
+          sourceLineEnd: lineEnd,
+          ops: edgeOps,
+          inCount: targetCount * edgeSpec.inCount,
+          outCount: targetCount * edgeSpec.outCount,
+          color: activeColor,
+          turningChains: 0,
+          isJoined: true,
+          isDrawstringRound: false,
+          defaultLoopMod: attachLoop,
+          surfaceAttachRound: targetIdx,
+          surfaceAttachLoop: attachLoop
+        });
+      }
+      continue;
+    }
+
+    // 5b. Cross-round pattern repetition (`R7-9: 重复R5-6` / `R7-R9: 重复R5-R6`, NOT twin-tube `引拔相连`)
+    const repeatRangeHeader = trimmedLine.match(
+      /^(?:Round|Row|R|第)\s*(\d+)\s*[-–~～至到]\s*(?:Round|Row|R)?\s*(\d+)\s*(?:圈|行)?\s*[:：.\-]?\s*重复\s*R?(\d+)\s*[-–~～至到]\s*R?(\d+)\s*$/i
+    );
+    if (repeatRangeHeader && rounds.length > 0) {
+      const dstStart = parseInt(repeatRangeHeader[1], 10);
+      const dstEnd = parseInt(repeatRangeHeader[2], 10);
+      const srcStart = Math.max(0, parseInt(repeatRangeHeader[3], 10) - 1);
+      const srcEnd = Math.min(rounds.length - 1, parseInt(repeatRangeHeader[4], 10) - 1);
+      const dstCount = Math.min(40, Math.max(1, dstEnd - dstStart + 1));
+      const srcSpanLen = Math.max(1, srcEnd - srcStart + 1);
+      for (let rep = 0; rep < dstCount; rep++) {
+        const srcRd = rounds[srcStart + (rep % srcSpanLen)];
+        if (!srcRd) continue;
+        const roundIndex = rounds.length;
+        const label = mode === "flat" ? `Row ${roundIndex + 1}` : `R${roundIndex + 1}`;
+        totalStitches += srcRd.outCount;
+        rounds.push({
+          ...srcRd,
+          lineIndex,
+          roundIndex,
+          label,
+          rawText: trimmedLine,
+          sourceLineIndex: lineIndex,
+          sourceRawLine: rawLine,
+          sourceLineStart: lineStart,
+          sourceLineEnd: lineEnd,
+          color: activeColor,
+          ops: srcRd.ops.map((o) => ({
+            ...o,
+            source: {
+              lineIndex,
+              charStart: lineStart,
+              charEnd: lineEnd,
+              tokenText: trimmedLine,
+              rawLine
+            }
+          }))
+        });
       }
       continue;
     }
@@ -463,16 +605,65 @@ export function parsePattern(
     masked = maskWithSpaces(masked, /^\s*(?:Foundation|起针)\s*[:：.\-]?\s*/i);
     masked = maskWithSpaces(masked, /(?:换色|color\s*[:=]?)\s*[\u4e00-\u9fa5#a-zA-Z0-9]+/gi);
     masked = maskWithSpaces(masked, /#[0-9a-fA-F]{6}\b/g);
+    // Detect chain-ring start (`8ch引拔成环，环内钩15F`), oval chain start (`5ch（回到倒数第二个单山钩）：...`),
+    // and slip-stitch start-cursor shift (`引拔过渡到第二针`)!
+    let chainRingSize: number | undefined = undefined;
+    let ovalChainLength: number | undefined = undefined;
+    let startParentOffset: number | undefined = undefined;
+    const lineHasCycleLoop = /循环\s*$/.test(trimmedLine);
+
+    const chainRingMatch = masked.match(/(\d+)\s*(?:ch|锁针)\s*(?:引拔)?成环(?:[,，\s]*环内(?:钩)?)?/i);
+    if (chainRingMatch) {
+      chainRingSize = Math.max(3, parseInt(chainRingMatch[1], 10));
+      masked = maskWithSpaces(masked, /(\d+)\s*(?:ch|锁针)\s*(?:引拔)?成环(?:[,，\s]*环内(?:钩)?)?/i);
+    }
+
+    const ovalMatch = masked.match(
+      /(\d+)\s*(?:ch|锁针)\s*[（(][^）)]*(?:倒数?第?[二2]|单山|挑山)[^）)]*[）)]\s*[:：,，\s]*/i
+    );
+    if (ovalMatch) {
+      ovalChainLength = Math.max(2, parseInt(ovalMatch[1], 10));
+      masked = maskWithSpaces(
+        masked,
+        /(\d+)\s*(?:ch|锁针)\s*[（(][^）)]*(?:倒数?第?[二2]|单山|挑山)[^）)]*[）)]\s*[:：,，\s]*/i
+      );
+    }
+
+    const offsetMatch = masked.match(/引拔(?:过渡)?(?:到|至)第?\s*([一二三四五六七八九十\d]+)\s*针?[,，\s]*/i);
+    if (offsetMatch) {
+      startParentOffset = Math.max(0, parseCnOrArabicNum(offsetMatch[1]) - 1);
+      masked = maskWithSpaces(masked, /引拔(?:过渡)?(?:到|至)第?\s*([一二三四五六七八九十\d]+)\s*针?[,，\s]*/i);
+    }
+
     masked = maskWithSpaces(
       masked,
-      /\[?\b(?:BLO|FLO)\b\]?(?![-_])|后半针|前半针|内半针|外半针/gi
+      /[（(]\s*(?:只?钩)?(?:内|外|前|后|远离自己的|靠近自己的)半针\s*[）)]/gi
+    );
+    masked = maskWithSpaces(
+      masked,
+      /\[?\b(?:BLO|FLO)\b\]?(?![-_])|后半针|前半针|内半针|外半针|远离自己的半针|靠近自己的半针/gi
     );
     masked = maskWithSpaces(masked, /\[?\s*(?:抽绳|drawstring)\s*\]?/gi);
+    masked = maskWithSpaces(masked, /(?:\d+\s*ch|立\d+锁?针?)\s*(?:翻转|翻面)[,，\s]*/gi);
     masked = maskWithSpaces(
       masked,
-      /(?:翻转片钩|片钩翻转|环起|环形起针|魔法环|MR\b|magic\s*ring|turn|翻面|翻转|引拔合圈|引拔收尾)/gi
+      /(?:翻转片钩|片钩翻转|环起|环形起针|魔法环|MR\b|magic\s*ring|turn|翻面|翻转|引拔合圈|引拔收尾|循环)/gi
     );
     masked = maskWithSpaces(masked, /[（(]\s*\d+\s*(?:针|sts?)?\s*[）)]\s*$/i);
+    // Strip verbose parenthetical prose notes like `（2个针目钩一个枣形针...）` (keep short stitch clusters!)
+    masked = maskWithSpaces(masked, /[（(][^）()]*[\u4e00-\u9fa5]{5,}[^）()]*[）)]/g);
+
+    // Dynamic full-round shorthand (`钩一圈x`, `一圈x`, `引拔一圈`, `一圈引拔`): expand to previous round's stitch count!
+    const prevRoundOut = rounds.length > 0 ? rounds[rounds.length - 1].outCount : 0;
+    let fullRoundExpandedCode: ReturnType<typeof resolveStitchToken> = null;
+    if (prevRoundOut > 0) {
+      const fullRoundA = masked.match(/^\s*(?:钩)?一圈\s*([a-zA-Z\u4e00-\u9fa5]+)\s*$/i);
+      const fullRoundB = masked.match(/^\s*([a-zA-Z\u4e00-\u9fa5]+)\s*一圈\s*$/i);
+      const rawFullWord = fullRoundA?.[1] ?? fullRoundB?.[1] ?? null;
+      if (rawFullWord) {
+        fullRoundExpandedCode = resolveStitchToken(rawFullWord, notation);
+      }
+    }
 
     if (!masked.trim()) continue;
 
@@ -498,128 +689,199 @@ export function parsePattern(
 
     // Context hint: if a round explicitly uses F/长针 and says "1加针", resolve "加针" as FV (长针加针)!
     const roundIsDcContext = /(?:长针|(?<![a-zA-Z])F(?![a-zA-Z])|FV|FPDC|BPDC|外F|内F)/i.test(masked);
-
-    const tokens: AnchoredToken[] = [];
-    scanAnchoredTokens(masked, rawLine, lineStart, 0, masked.length, undefined, tokens);
+    // Context hint: if tutorial note explicitly specifies "2个针目钩一个枣形针", map 枣形针 -> PUFFA (2-in, 1-out)!
+    const lineUsesTwoStPuff = /[2两二]\s*个?针目钩[1一]个?枣形针/i.test(trimmedLine);
 
     const ops: StitchOp[] = [];
-    let pendingCount: number | null = null;
-    let pendingStart: number | null = null;
-    let pendingRepeatGroup: RepeatGroupSpan | undefined = undefined;
+    const shellCounter = { next: 1 };
 
-    for (let t = 0; t < tokens.length; t++) {
-      const tokObj = tokens[t];
-      const tok = tokObj.text;
+    if (fullRoundExpandedCode) {
+      const span = {
+        lineIndex,
+        charStart: lineStart,
+        charEnd: lineEnd,
+        tokenText: trimmedLine,
+        rawLine
+      };
+      for (let k = 0; k < prevRoundOut; k++) {
+        ops.push({ code: fullRoundExpandedCode, loopMod: defaultLoopMod, source: { ...span } });
+      }
+    } else {
+      const tokens: AnchoredToken[] = [];
+      scanAnchoredTokens(
+        masked,
+        rawLine,
+        lineStart,
+        0,
+        masked.length,
+        undefined,
+        undefined,
+        shellCounter,
+        tokens
+      );
 
-      // Reset pendingCount if it came from a different repeat group iteration
-      if (pendingCount !== null && pendingRepeatGroup !== tokObj.repeatGroup) {
+      let pendingCount: number | null = null;
+      let pendingStart: number | null = null;
+      let pendingRepeatGroup: RepeatGroupSpan | undefined = undefined;
+
+      for (let t = 0; t < tokens.length; t++) {
+        const tokObj = tokens[t];
+        const tok = tokObj.text;
+
+        // Reset pendingCount if it came from a different repeat group iteration
+        if (pendingCount !== null && pendingRepeatGroup !== tokObj.repeatGroup) {
+          pendingCount = null;
+          pendingStart = null;
+          pendingRepeatGroup = undefined;
+        }
+
+        const pureNumMatch = tok.match(/^(\d+)个?$/);
+        if (pureNumMatch) {
+          pendingCount = Math.min(240, Math.max(1, parseInt(pureNumMatch[1], 10)));
+          pendingStart = tokObj.localStart;
+          pendingRepeatGroup = tokObj.repeatGroup;
+          continue;
+        }
+
+        let tokenMod: LoopModifier = defaultLoopMod;
+        let cleanTok = tok;
+        let tokenShellId = tokObj.shellGroupId;
+        if (/^blo[-_]/i.test(cleanTok)) {
+          tokenMod = "blo";
+          cleanTok = cleanTok.replace(/^blo[-_]/i, "");
+        } else if (/^flo[-_]/i.test(cleanTok)) {
+          tokenMod = "flo";
+          cleanTok = cleanTok.replace(/^flo[-_]/i, "");
+        }
+        // Chain-space shell shorthand (`锁针洞3F`, `锁针洞内3F`, `洞内3F`): all stitches share 1 parent chain-space!
+        const chSpMatch = cleanTok.match(/^(?:锁针洞内?|洞内|ch-?sp)(.+)$/i);
+        if (chSpMatch) {
+          cleanTok = chSpMatch[1];
+          if (tokenShellId === undefined) {
+            tokenShellId = shellCounter.next++;
+          }
+        }
+
+        if (pendingCount !== null && cleanTok.startsWith("个") && cleanTok.length > 1) {
+          cleanTok = cleanTok.slice(1);
+        }
+
+        const m = cleanTok.match(/^(?:(\d+)个?)?([a-zA-Z\-\u4e00-\u9fa5]+)(\d+)?$/);
+        if (!m) {
+          diagnostics.push({
+            lineIndex,
+            roundIndex: rounds.length,
+            severity: "warning",
+            code: "UNKNOWN_TOKEN",
+            messageZh: `无法识别记号「${tok}」，已跳过`,
+            messageEn: `Unrecognized stitch token "${tok}", skipped`
+          });
+          pendingCount = null;
+          pendingStart = null;
+          pendingRepeatGroup = undefined;
+          continue;
+        }
+
+        const leadingNum = m[1] ? parseInt(m[1], 10) : null;
+        const baseWord = m[2];
+        const trailingNum = m[3] ? m[3] : "";
+
+        let code = resolveStitchToken(baseWord + trailingNum, notation);
+        let repeat = pendingCount ?? leadingNum ?? 1;
+
+        if (!code && trailingNum) {
+          code = resolveStitchToken(baseWord, notation);
+          if (code && leadingNum == null && pendingCount == null) {
+            repeat = parseInt(trailingNum, 10);
+          }
+        }
+
+        // Natural tutorial context: "(2长针+1加针)" inside a DC round means DC-increase (FV)!
+        if (code === "V" && baseWord === "加针" && roundIsDcContext) {
+          code = "FV";
+        }
+        if (code === "PUFF" && lineUsesTwoStPuff) {
+          code = "PUFFA";
+        }
+
+        const spanLocalStart = pendingStart !== null ? pendingStart : tokObj.localStart;
+        const spanLocalEnd = tokObj.localEnd;
+
         pendingCount = null;
         pendingStart = null;
         pendingRepeatGroup = undefined;
-      }
 
-      const pureNumMatch = tok.match(/^(\d+)个?$/);
-      if (pureNumMatch) {
-        pendingCount = Math.min(240, Math.max(1, parseInt(pureNumMatch[1], 10)));
-        pendingStart = tokObj.localStart;
-        pendingRepeatGroup = tokObj.repeatGroup;
-        continue;
-      }
+        if (!code) {
+          diagnostics.push({
+            lineIndex,
+            roundIndex: rounds.length,
+            severity: "warning",
+            code: "UNKNOWN_TOKEN",
+            messageZh: `未识别的针法「${tok}」`,
+            messageEn: `Unknown stitch "${tok}"`
+          });
+          continue;
+        }
 
-      let tokenMod: LoopModifier = defaultLoopMod;
-      let cleanTok = tok;
-      if (/^blo[-_]/i.test(cleanTok)) {
-        tokenMod = "blo";
-        cleanTok = cleanTok.replace(/^blo[-_]/i, "");
-      } else if (/^flo[-_]/i.test(cleanTok)) {
-        tokenMod = "flo";
-        cleanTok = cleanTok.replace(/^flo[-_]/i, "");
-      }
-
-      if (pendingCount !== null && cleanTok.startsWith("个") && cleanTok.length > 1) {
-        cleanTok = cleanTok.slice(1);
-      }
-
-      const m = cleanTok.match(/^(?:(\d+)个?)?([a-zA-Z\-\u4e00-\u9fa5]+)(\d+)?$/);
-      if (!m) {
-        diagnostics.push({
+        const sourceSpan = {
           lineIndex,
-          roundIndex: rounds.length,
-          severity: "warning",
-          code: "UNKNOWN_TOKEN",
-          messageZh: `无法识别记号「${tok}」，已跳过`,
-          messageEn: `Unrecognized stitch token "${tok}", skipped`
-        });
-        pendingCount = null;
-        pendingStart = null;
-        pendingRepeatGroup = undefined;
-        continue;
-      }
+          charStart: lineStart + spanLocalStart,
+          charEnd: lineStart + spanLocalEnd,
+          tokenText: rawLine.slice(spanLocalStart, spanLocalEnd),
+          rawLine
+        };
 
-      const leadingNum = m[1] ? parseInt(m[1], 10) : null;
-      const baseWord = m[2];
-      const trailingNum = m[3] ? m[3] : "";
-
-      let code = resolveStitchToken(baseWord + trailingNum, notation);
-      let repeat = pendingCount ?? leadingNum ?? 1;
-
-      if (!code && trailingNum) {
-        code = resolveStitchToken(baseWord, notation);
-        if (code && leadingNum == null && pendingCount == null) {
-          repeat = parseInt(trailingNum, 10);
+        const capped = Math.min(240, Math.max(1, repeat));
+        for (let k = 0; k < capped; k++) {
+          ops.push({
+            code,
+            loopMod: tokenMod,
+            ...(tokenShellId !== undefined ? { shellGroupId: tokenShellId } : {}),
+            source: { ...sourceSpan },
+            ...(tokObj.repeatGroup ? { repeatGroup: { ...tokObj.repeatGroup } } : {})
+          });
         }
       }
 
-      // Natural tutorial context: "(2长针+1加针)" inside a DC round means DC-increase (FV)!
-      if (code === "V" && baseWord === "加针" && roundIsDcContext) {
-        code = "FV";
-      }
-
-      const spanLocalStart = pendingStart !== null ? pendingStart : tokObj.localStart;
-      const spanLocalEnd = tokObj.localEnd;
-
-      pendingCount = null;
-      pendingStart = null;
-      pendingRepeatGroup = undefined;
-
-      if (!code) {
-        diagnostics.push({
-          lineIndex,
-          roundIndex: rounds.length,
-          severity: "warning",
-          code: "UNKNOWN_TOKEN",
-          messageZh: `未识别的针法「${tok}」`,
-          messageEn: `Unknown stitch "${tok}"`
-        });
-        continue;
-      }
-
-      const sourceSpan = {
-        lineIndex,
-        charStart: lineStart + spanLocalStart,
-        charEnd: lineStart + spanLocalEnd,
-        tokenText: rawLine.slice(spanLocalStart, spanLocalEnd),
-        rawLine
-      };
-
-      const capped = Math.min(240, Math.max(1, repeat));
-      for (let k = 0; k < capped; k++) {
-        ops.push({
-          code,
-          loopMod: tokenMod,
-          source: { ...sourceSpan },
-          ...(tokObj.repeatGroup ? { repeatGroup: { ...tokObj.repeatGroup } } : {})
-        });
+      // Dynamic `循环` (repeat to end of round, e.g. `(短针, 下拉短针) 循环`): tile cleanly across `prevRoundOut`!
+      if (lineHasCycleLoop && prevRoundOut > 0 && ops.length > 0) {
+        const unitOps = ops.slice();
+        const unitIn = unitOps.reduce((acc, o) => acc + STITCH_CATALOG[o.code].inCount, 0);
+        if (unitIn > 0 && unitIn < prevRoundOut) {
+          ops.length = 0;
+          let consumed = 0;
+          let idx = 0;
+          while (consumed < prevRoundOut) {
+            const template = unitOps[idx % unitOps.length];
+            const need = STITCH_CATALOG[template.code].inCount;
+            if (consumed + need > prevRoundOut) break;
+            ops.push({
+              ...template,
+              ...(template.source ? { source: { ...template.source } } : {})
+            });
+            consumed += need;
+            idx++;
+          }
+        }
       }
     }
 
     if (ops.length === 0) continue;
 
+    // Compute exact round inCount / outCount (all ops sharing a `shellGroupId` consume ONE single parent stitch!)
     let inCount = 0;
     let outCount = 0;
+    const countedShells = new Set<number>();
     for (const op of ops) {
       const spec = STITCH_CATALOG[op.code];
-      inCount += spec.inCount;
+      if (op.shellGroupId !== undefined) {
+        if (!countedShells.has(op.shellGroupId)) {
+          countedShells.add(op.shellGroupId);
+          inCount += 1;
+        }
+      } else {
+        inCount += spec.inCount;
+      }
       outCount += spec.outCount;
     }
 
@@ -710,7 +972,10 @@ export function parsePattern(
         isDrawstringRound,
         isTurnedPartial: isTurnedPartial && rep === 0,
         defaultLoopMod,
-        ...(branchInfo ? { branch: branchInfo } : {})
+        ...(branchInfo ? { branch: branchInfo } : {}),
+        ...(startParentOffset !== undefined && rep === 0 ? { startParentOffset } : {}),
+        ...(chainRingSize !== undefined && rep === 0 ? { chainRingSize } : {}),
+        ...(ovalChainLength !== undefined && rep === 0 ? { ovalChainLength } : {})
       });
     }
   }

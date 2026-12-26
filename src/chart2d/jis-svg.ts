@@ -100,16 +100,34 @@ function drawStemSymbol(
     return parts.join("");
   }
 
-  if (code === "X" || code === "V" || code === "W" || code === "A" || code === "M") {
-    if (isPartOfMulti) {
-      // Branching/converging leg + small cross on stem
+  if (code === "PUFF" || code === "PUFFA") {
+    const sx = base.x + ux * 2.0;
+    const sy = base.y + uy * 2.0;
+    const ex = head.x - ux * 1.8;
+    const ey = head.y - uy * 1.8;
+    const mx = 0.5 * (sx + ex);
+    const my = 0.5 * (sy + ey);
+    const bulge = 4.6;
+    parts.push(`<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" />`);
+    parts.push(
+      `<path d="M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${(mx - px * bulge).toFixed(1)} ${(my - py * bulge).toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}" />`
+    );
+    parts.push(
+      `<path d="M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${(mx + px * bulge).toFixed(1)} ${(my + py * bulge).toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}" />`
+    );
+    return parts.join("");
+  }
+
+  if (code === "X" || code === "V" || code === "W" || code === "A" || code === "M" || code === "SPK") {
+    if (isPartOfMulti || code === "SPK") {
+      // Branching/converging leg or elongated spike leg + cross on stem
       const sx = base.x + ux * 2.5;
       const sy = base.y + uy * 2.5;
       const ex = head.x - ux * 2.0;
       const ey = head.y - uy * 2.0;
       parts.push(`<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" />`);
-      const cx = base.x + dx * 0.58;
-      const cy = base.y + dy * 0.58;
+      const cx = base.x + dx * (code === "SPK" ? 0.68 : 0.58);
+      const cy = base.y + dy * (code === "SPK" ? 0.68 : 0.58);
       parts.push(drawCrossGlyph(cx, cy, Math.min(8.5, len * 0.42), angleDeg));
     } else {
       const cx = base.x + dx * 0.52;

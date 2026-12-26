@@ -266,6 +266,73 @@ export const STITCH_CATALOG: Record<StitchCode, StitchSpec> = {
     uk: "ch",
     labelZh: "锁针",
     labelEn: "Chain Stitch"
+  },
+  // Skip stitch (空针 / k / sk): consumes 1 parent stitch and emits 0 stitches — creates star valleys & lace gaps!
+  K: {
+    code: "K",
+    archetype: "ch",
+    inCount: 1,
+    outCount: 0,
+    height: 0,
+    widthFactor: 0,
+    postStiffness: 1.0,
+    postOffset: 0,
+    cn: "K",
+    us: "sk",
+    uk: "miss",
+    labelZh: "空针",
+    labelEn: "Skip Stitch"
+  },
+  // Spike Single Crochet (下拉短针 / 长腿短针): hooks down into R-2 over the outer surface!
+  SPK: {
+    code: "SPK",
+    archetype: "sc",
+    inCount: 1,
+    outCount: 1,
+    height: 1.0,
+    widthFactor: 1.0,
+    postStiffness: 0.92,
+    postOffset: 0,
+    parentRoundDelta: 2,
+    cn: "下拉X",
+    us: "spike-sc",
+    uk: "spike-dc",
+    labelZh: "下拉短针",
+    labelEn: "Spike Single Crochet"
+  },
+  // Puff / Bobble / Cluster Stitch (枣形针 / 泡芙针): plump 3-strand raised berry cluster!
+  PUFF: {
+    code: "PUFF",
+    archetype: "puff",
+    inCount: 1,
+    outCount: 1,
+    height: 1.44,
+    widthFactor: 1.24,
+    postStiffness: 0.86,
+    postOffset: 0,
+    independentWidth: true,
+    cn: "枣",
+    us: "puff",
+    uk: "puff",
+    labelZh: "枣形针",
+    labelEn: "Puff / Bobble Stitch"
+  },
+  // 2-stitch Puff Decrease (2针并1枣形针, e.g. cat paw toes: 2 stitches worked into 1 plump bobble)
+  PUFFA: {
+    code: "PUFFA",
+    archetype: "puff",
+    inCount: 2,
+    outCount: 1,
+    height: 1.44,
+    widthFactor: 1.30,
+    postStiffness: 0.88,
+    postOffset: 0,
+    independentWidth: true,
+    cn: "枣A",
+    us: "puff2tog",
+    uk: "puff2tog",
+    labelZh: "两针枣形针",
+    labelEn: "2-St Puff Cluster"
   }
 };
 
@@ -358,8 +425,18 @@ export function resolveStitchToken(raw: string, notation: NotationSystem): Stitc
     return notation === "uk" && (s === "tr-inc" || s === "trinc") ? "FV" : "EV";
   }
 
-  if (s === "sl" || s === "slst" || s === "ss" || s === "引拔" || s === "引拔针") return "SL";
+  if (s === "sl" || s === "slst" || s === "ss" || s === "s" || s === "引拔" || s === "引拔针") return "SL";
   if (s === "ch" || s === "锁针" || s === "辫子针" || s === "立针") return "CH";
+  if (s === "k" || s === "sk" || s === "skip" || s === "miss" || s === "空" || s === "空针") return "K";
+  if (s === "spk" || s === "spike" || s === "下拉短针" || s === "下拉x" || s === "长腿短针" || s === "长短针") {
+    return "SPK";
+  }
+  if (s === "puff" || s === "bobble" || s === "popcorn" || s === "枣形针" || s === "枣针" || s === "泡芙针" || s === "爆米花针") {
+    return "PUFF";
+  }
+  if (s === "puffa" || s === "puff2tog" || s === "两针枣形针" || s === "枣形减针") {
+    return "PUFFA";
+  }
 
   if (s === "sc") return "X";
   if (s === "dc") return notation === "uk" ? "X" : "F";

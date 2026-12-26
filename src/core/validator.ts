@@ -24,12 +24,15 @@ export function validateParsedPattern(parsed: ParseResult): ParseResult {
       continue;
     }
 
-    // Multi-tube join round (e.g. Ear 1 [12] + Ear 2 [12] -> R9 [24]): compare against sum of all joined source rims!
+    // Multi-tube join round OR secondary surface edge round (e.g. `在R3留下的半针钩一圈引拔`):
     const joinSources = curr.branch?.joinSourceRounds;
     const isMultiJoin = Boolean(joinSources && joinSources.length >= 2);
+    const isSurfaceAttach = curr.surfaceAttachRound !== undefined;
     const expectedPrevOut = isMultiJoin
       ? joinSources!.reduce((acc, rIdx) => acc + (parsed.rounds[rIdx]?.outCount ?? 0), 0) +
         (curr.branch?.joinBridgeChains ?? 0) * 2
+      : isSurfaceAttach
+      ? parsed.rounds[curr.surfaceAttachRound!]?.outCount ?? prev.outCount
       : prev.outCount;
 
     // Foundation chain -> Row 1 allows skipping turning chains;

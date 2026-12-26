@@ -529,9 +529,10 @@ function compileLayer(input: ShellLayerInput): CompiledLayer | null {
 
   const isOpenFlags = classifyRoundOpenness(graph, positions);
 
-  // Collect non-empty rounds with their vertex lists
+  // Collect non-empty main rounds (skip decorative secondary surface edge trim rounds!)
   const activeRounds: Array<{ roundIndex: number; verts: number[]; isOpen: boolean }> = [];
   for (let r = 0; r < graph.roundRanges.length; r++) {
+    if (graph.rounds[r]?.surfaceAttachRound !== undefined) continue;
     const rg = graph.roundRanges[r];
     if (rg.count <= 0) continue;
     const verts = new Array<number>(rg.count);
@@ -618,11 +619,17 @@ function compileLayer(input: ShellLayerInput): CompiledLayer | null {
   const isMagicRingStart =
     alignedRounds.length > 1 &&
     !firstRound.isOpen &&
+    !graph.rounds[firstRound.roundIndex]?.chainRingSize &&
     firstRound.verts.length >= 3 &&
     firstRound.verts.length <= 14 &&
     firstRound.verts.length <= maxRoundCount * 0.55;
 
-  if (!firstRound.isOpen && firstRound.verts.length >= 3 && (closedEndCaps || isMagicRingStart)) {
+  if (
+    !firstRound.isOpen &&
+    !graph.rounds[firstRound.roundIndex]?.chainRingSize &&
+    firstRound.verts.length >= 3 &&
+    (closedEndCaps || isMagicRingStart)
+  ) {
     for (let idx = 0; idx < alignedRounds.length; idx++) {
       const rd = alignedRounds[idx];
       if (idx !== 0 && !graph.rounds[rd.roundIndex]?.branch?.isBranchStart) continue;

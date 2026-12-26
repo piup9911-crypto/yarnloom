@@ -703,7 +703,7 @@ function appendBaseStripTris(
 
   const endA = nA - 1;
   const endB = nB - 1;
-  const maxLag = Math.max(0.28, 2.2 / Math.max(1, Math.min(endA, endB)));
+  const maxLag = Math.max(0.09, 2.2 / Math.max(1, Math.min(endA, endB)));
 
   let i = 0;
   let j = 0;
@@ -904,6 +904,9 @@ function buildTopologyShellData(
 
   const activeRounds: AlignedRound[] = [];
   for (let r = 0; r < activeRoundCount; r++) {
+    // Secondary surface edges (e.g. R3 leftover FLO slip-stitch trim) are decorative rim trims,
+    // NEVER bridged across open air from the top basket rim back down to the base!
+    if (graph.rounds[r]?.surfaceAttachRound !== undefined) continue;
     const rg = graph.roundRanges[r];
     if (rg.count <= 0) continue;
     const verts = new Array<number>(rg.count);
@@ -994,10 +997,12 @@ function buildTopologyShellData(
 
   const autoTopCap =
     !firstRound.isOpen &&
+    !graph.rounds[firstRound.roundIndex]?.chainRingSize &&
     firstRound.verts.length >= 3 &&
     (alignedRounds.length === 1 || firstRound.verts.length <= Math.max(12, maxRoundCount * 0.65));
   const shouldCloseTop =
     !firstRound.isOpen &&
+    !graph.rounds[firstRound.roundIndex]?.chainRingSize &&
     firstRound.verts.length >= 3 &&
     (opts.closeTopCap !== undefined ? opts.closeTopCap : autoTopCap);
 
