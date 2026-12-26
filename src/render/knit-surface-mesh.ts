@@ -932,10 +932,13 @@ function buildTopologyShellData(
 
     const joinParents = graph.joinOrderedParents?.[nextRaw.roundIndex];
     if (joinParents && joinParents.length >= 3 && !nextRaw.isOpen) {
-      const { bAligned, aSeq, bSeq } = alignClosedToClosed(positions, joinParents, nextRaw.verts);
+      // `joinOrderedParents` is ALREADY in exact 1-to-1 topological order with `nextRaw.verts`!
+      // Zipping directly in canonical order prevents geometric heuristics from ever reversing winding!
+      const aSeq = [...joinParents, joinParents[0]];
+      const bSeq = [...nextRaw.verts, nextRaw.verts[0]];
       bands.push({ kind: "closed", aSeq, bSeq });
       appendBaseStripTris(positions, aSeq, bSeq, baseTris);
-      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: bAligned, isOpen: false });
+      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: nextRaw.verts, isOpen: false });
       continue;
     }
 

@@ -4,7 +4,23 @@ import {
   TransformControls,
   type TransformControlsMode
 } from "three/examples/jsm/controls/TransformControls.js";
-import type { PartTransform, StitchArchetype, StitchNode, TopologyGraph, YarnStyle } from "../core/types";
+import type {
+  PartTransform,
+  StitchArchetype,
+  StitchLink,
+  StitchLinkKind,
+  StitchNode,
+  TopologyGraph,
+  YarnStyle
+} from "../core/types";
+import { extractDefaultJoinLinks } from "../core/join-links";
+import {
+  LinkEditorOverlay,
+  findMagneticSnapNode,
+  getLinkPreviewNodePosition,
+  pickExistingLinkAtScreen,
+  type LinkEditorVisualState
+} from "./link-editor-overlay";
 import type { CollisionShell } from "../physics/collision-shell";
 import { LiveScarfTugSim, LiveTwigArmTugSim } from "../physics/live-accessory-tug";
 import {
@@ -48,7 +64,7 @@ import {
 import { createYarnTextures, type YarnTextureSet } from "./yarn-textures";
 
 export type RenderViewStyle = "yarn" | "knit-mesh" | "strain" | "skeleton" | "follow";
-export type InteractMode = "orbit" | "embroidery" | "blush" | "tug";
+export type InteractMode = "orbit" | "embroidery" | "blush" | "tug" | "link";
 export type GizmoMode = "translate" | "rotate" | "scale" | "pin";
 export type TugPartId = "body" | "hood" | "scarf" | "arms:L" | "arms:R";
 
@@ -71,6 +87,11 @@ export interface SceneCallbacks {
   onEmbroideryClickHole?: (hole: StitchHoleRef) => void;
   onEmbroideryFinishStroke?: () => void;
   onBlushDab?: (hole: StitchHoleRef) => void;
+  onLinkHoverNode?: (nodeId: number | null, hoverLinkId: string | null) => void;
+  onLinkPickStart?: (nodeId: number) => void;
+  onLinkCommitPair?: (nodeA: number, nodeB: number) => void;
+  onLinkRemoveById?: (linkId: string) => void;
+  onLinkCancelPending?: () => void;
 }
 
 const ARCHETYPES: StitchArchetype[] = ["sc", "hdc", "dc", "fpdc", "bpdc", "tr", "puff", "sl", "ch"];
@@ -184,6 +205,18 @@ export class CrochetScene3D {
   private shadowDisc: THREE.Mesh;
   private grabRing: THREE.Mesh;
   private stitchFocusRing: THREE.Mesh;
+  private linkOverlay: LinkEditorOverlay;
+  private linkEditorState: LinkEditorVisualState = {
+    links: [],
+    pendingFromNode: -1,
+    hoverSnapNode: -1,
+    hoverLinkId: null,
+    linkKind: "seam",
+    visualSpread: true,
+    cursorWorldPos: null
+  };
+  private linkDragPlane = new THREE.Plane();
+  private linkCursorPt = new THREE.Vector3();
 
   private graph: TopologyGraph | null = null;
   private latestPos: Float32Array<ArrayBufferLike> = new Float32Array(0);
@@ -328,6 +361,9 @@ export class CrochetScene3D {
     this.stitchFocusRing.visible = false;
     this.scene.add(this.stitchFocusRing);
 
+    this.linkOverlay = new LinkEditorOverlay();
+    this.scene.add(this.linkOverlay.group);
+
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
@@ -394,6 +430,7 @@ export class CrochetScene3D {
       if (this.stitchFocusRing.visible) {
         this.stitchFocusRing.quaternion.copy(this.camera.quaternion);
       }
+      this.linkOverlay.syncCameraBillboards(this.camera);
       this.renderer.render(this.scene, this.camera);
     };
     loop();
@@ -796,8 +833,31 @@ export class CrochetScene3D {
     this.refreshInstances();
   }
 
+  public setLinkEditorState(opts: {
+    links: readonly StitchLink[];
+    pendingFromNode: number;
+    linkKind: StitchLinkKind;
+    visualSpread: boolean;
+  }): void {
+    this.linkEditorState.links = opts.links;
+    this.linkEditorState.pendingFromNode = opts.pendingFromNode;
+    this.linkEditorState.linkKind = opts.linkKind;
+    this.linkEditorState.visualSpread = opts.visualSpread;
+    if (opts.pendingFromNode < 0) {
+      this.linkEditorState.cursorWorldPos = null;
+    }
+    this.linkOverlay.setVisible(this.interactMode === "link");
+    this.refreshInstances();
+  }
+
   public setInteractMode(mode: InteractMode): void {
     this.interactMode = mode;
+    if (mode !== "link") {
+      this.linkEditorState.hoverSnapNode = -1;
+      this.linkEditorState.hoverLinkId = null;
+      this.linkEditorState.cursorWorldPos = null;
+    }
+    this.linkOverlay.setVisible(mode === "link");
     if (this.longPressTimer) {
       window.clearTimeout(this.longPressTimer);
       this.longPressTimer = 0;
@@ -814,6 +874,7 @@ export class CrochetScene3D {
       mode === "tug" ||
       mode === "embroidery" ||
       mode === "blush" ||
+      mode === "link" ||
       (mode === "orbit" && !this.soloInspectMode && this.gizmoMode === "pin" && this.selectedPartId)
         ? "crosshair"
         : mode === "orbit" && this.soloInspectMode
@@ -824,6 +885,11 @@ export class CrochetScene3D {
     if (mode !== "orbit") {
       this.stitchFocusRing.visible = false;
     } else if (this.selectedStitch?.partId === "body") {
+      this.refreshInstances();
+    }
+    if (mode === "link") {
+      this.refreshInstances();
+    } else {
       this.refreshInstances();
     }
     this.surfaceCraftDirty = true;
@@ -1008,6 +1074,8 @@ export class CrochetScene3D {
     this.scene.remove(this.stitchFocusRing);
     this.stitchFocusRing.geometry.dispose();
     (this.stitchFocusRing.material as THREE.Material).dispose();
+    this.scene.remove(this.linkOverlay.group);
+    this.linkOverlay.dispose();
     this.clearDrawstringMeshes();
     this.scene.remove(this.drawstringGroup);
     this.drawstringMaterial.dispose();
@@ -1091,23 +1159,13 @@ export class CrochetScene3D {
         }
       }
     }
-    // Render multi-tube slip-stitch seam (`引拔相连`) and front/back saddle bridges so 4-sided quads close cleanly!
-    if (this.graph.joinSeamPairs) {
-      for (const [u, v] of this.graph.joinSeamPairs) {
-        segPairs.push([u, v, 0]);
-      }
-    }
-    if (this.graph.joinOrderedParents) {
-      for (const parents of Object.values(this.graph.joinOrderedParents)) {
-        const m = parents.length;
-        for (let k = 0; k < m; k++) {
-          const u = parents[k];
-          const v = parents[(k + 1) % m];
-          if (nodes[u].round !== nodes[v].round) {
-            segPairs.push([u, v, 0]);
-          }
-        }
-      }
+    // Render user-confirmed or mirror-symmetric default join links cleanly in wireframe!
+    const effectiveLinks =
+      this.graph.customJoinLinks !== undefined
+        ? this.graph.customJoinLinks
+        : extractDefaultJoinLinks(this.graph);
+    for (const ln of effectiveLinks) {
+      segPairs.push([ln.nodeA, ln.nodeB, 0]);
     }
 
     const posArr = new Float32Array(segPairs.length * 6);
@@ -1580,6 +1638,11 @@ export class CrochetScene3D {
         if (nodes[a].round >= limit || nodes[b].round >= limit || a >= maxVisibleId || b >= maxVisibleId) {
           arr[i * 6] = arr[i * 6 + 1] = arr[i * 6 + 2] = 0;
           arr[i * 6 + 3] = arr[i * 6 + 4] = arr[i * 6 + 5] = 0;
+        } else if (this.interactMode === "link" && this.linkEditorState.visualSpread) {
+          getLinkPreviewNodePosition(this.graph, pos, a, true, this.tmpPrev);
+          getLinkPreviewNodePosition(this.graph, pos, b, true, this.tmpNext);
+          arr[i * 6] = this.tmpPrev.x; arr[i * 6 + 1] = this.tmpPrev.y; arr[i * 6 + 2] = this.tmpPrev.z;
+          arr[i * 6 + 3] = this.tmpNext.x; arr[i * 6 + 4] = this.tmpNext.y; arr[i * 6 + 5] = this.tmpNext.z;
         } else {
           arr[i * 6] = pos[a * 3]; arr[i * 6 + 1] = pos[a * 3 + 1]; arr[i * 6 + 2] = pos[a * 3 + 2];
           arr[i * 6 + 3] = pos[b * 3]; arr[i * 6 + 4] = pos[b * 3 + 1]; arr[i * 6 + 5] = pos[b * 3 + 2];
@@ -1664,7 +1727,13 @@ export class CrochetScene3D {
     }
 
     // Mode C (skeleton): translucent Yellow Thickness Halo envelope around body Red-Core wire
-    if (this.bodyVisible && this.renderStyle === "skeleton" && this.showYellowHalo) {
+    // (hidden during C4D Link Edit so candidate vertices & translucent 4-sided quad previews shine crisply!)
+    if (
+      this.bodyVisible &&
+      this.renderStyle === "skeleton" &&
+      this.showYellowHalo &&
+      this.interactMode !== "link"
+    ) {
       this.clearBodyYellowHaloMesh();
       this.bodyYellowHaloMesh = buildYellowHaloShellMesh(
         this.graph,
@@ -1676,6 +1745,13 @@ export class CrochetScene3D {
       this.scene.add(this.bodyYellowHaloMesh);
     } else {
       this.clearBodyYellowHaloMesh();
+    }
+
+    if (this.interactMode === "link") {
+      this.linkOverlay.setVisible(true);
+      this.linkOverlay.rebuild(this.graph, pos, limit, this.linkEditorState);
+    } else {
+      this.linkOverlay.setVisible(false);
     }
 
     this.updateStuffingCore(isClosedDoll, roundCx, roundCz);
@@ -2434,7 +2510,7 @@ export class CrochetScene3D {
     };
 
     dom.addEventListener("contextmenu", (ev) => {
-      if (this.interactMode === "embroidery") {
+      if (this.interactMode === "embroidery" || this.interactMode === "link") {
         ev.preventDefault();
         return;
       }
@@ -2878,6 +2954,79 @@ export class CrochetScene3D {
       }
       if (
         !this.isGizmoDragging &&
+        this.interactMode === "link" &&
+        this.graph &&
+        this.latestPos.length >= this.graph.nodes.length * 3
+      ) {
+        updatePointer(ev);
+        const rect = dom.getBoundingClientRect();
+        const snap = findMagneticSnapNode(
+          this.graph,
+          this.latestPos,
+          this.activeRoundLimit,
+          this.camera,
+          this.pointer.x,
+          this.pointer.y,
+          rect.width,
+          rect.height,
+          28,
+          this.linkEditorState.pendingFromNode,
+          this.linkEditorState.visualSpread
+        );
+        const nextSnapId = snap ? snap.nodeId : -1;
+        const nextHoverLink =
+          nextSnapId < 0 && this.linkEditorState.pendingFromNode < 0
+            ? pickExistingLinkAtScreen(
+                this.graph,
+                this.latestPos,
+                this.linkEditorState.links,
+                this.camera,
+                this.pointer.x,
+                this.pointer.y,
+                rect.width,
+                rect.height,
+                14,
+                this.linkEditorState.visualSpread
+              )
+            : null;
+
+        let cursorPt: THREE.Vector3 | null = null;
+        if (this.linkEditorState.pendingFromNode >= 0 && nextSnapId < 0) {
+          getLinkPreviewNodePosition(
+            this.graph,
+            this.latestPos,
+            this.linkEditorState.pendingFromNode,
+            this.linkEditorState.visualSpread,
+            this.tmpPos
+          );
+          const camDir = new THREE.Vector3();
+          this.camera.getWorldDirection(camDir);
+          this.linkDragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), this.tmpPos);
+          this.raycaster.setFromCamera(this.pointer, this.camera);
+          if (this.raycaster.ray.intersectPlane(this.linkDragPlane, this.linkCursorPt)) {
+            cursorPt = this.linkCursorPt.clone();
+          }
+        }
+
+        const changed =
+          nextSnapId !== this.linkEditorState.hoverSnapNode ||
+          nextHoverLink !== this.linkEditorState.hoverLinkId;
+        this.linkEditorState.hoverSnapNode = nextSnapId;
+        this.linkEditorState.hoverLinkId = nextHoverLink;
+        this.linkEditorState.cursorWorldPos = cursorPt;
+        this.linkOverlay.rebuild(
+          this.graph,
+          this.latestPos,
+          this.activeRoundLimit,
+          this.linkEditorState
+        );
+        if (changed) {
+          this.callbacks.onLinkHoverNode?.(nextSnapId >= 0 ? nextSnapId : null, nextHoverLink);
+        }
+        return;
+      }
+      if (
+        !this.isGizmoDragging &&
         (this.interactMode === "embroidery" || this.interactMode === "blush")
       ) {
         updatePointer(ev);
@@ -2888,6 +3037,23 @@ export class CrochetScene3D {
     dom.addEventListener("pointerleave", () => {
       if (!this.isBlushPainting && this.hoverStitchHole !== null) {
         updateHoverHole(null);
+      }
+      if (
+        this.interactMode === "link" &&
+        (this.linkEditorState.hoverSnapNode >= 0 || this.linkEditorState.hoverLinkId !== null)
+      ) {
+        this.linkEditorState.hoverSnapNode = -1;
+        this.linkEditorState.hoverLinkId = null;
+        this.linkEditorState.cursorWorldPos = null;
+        if (this.graph) {
+          this.linkOverlay.rebuild(
+            this.graph,
+            this.latestPos,
+            this.activeRoundLimit,
+            this.linkEditorState
+          );
+        }
+        this.callbacks.onLinkHoverNode?.(null, null);
       }
     });
 
@@ -2928,6 +3094,61 @@ export class CrochetScene3D {
           this.liveArmSims[releasedPart]?.endGrab();
         }
         this.controls.enabled = this.interactMode !== "tug";
+        return;
+      }
+      if (ev && ev.type === "pointerup" && this.interactMode === "link") {
+        const moveDist = Math.hypot(ev.clientX - this.pointerDownXY.x, ev.clientY - this.pointerDownXY.y);
+        if (moveDist < 6 && this.graph && this.latestPos.length >= this.graph.nodes.length * 3) {
+          if (ev.button === 2) {
+            this.callbacks.onLinkCancelPending?.();
+            return;
+          }
+          if (ev.button === 0) {
+            updatePointer(ev);
+            const rect = dom.getBoundingClientRect();
+            const pending = this.linkEditorState.pendingFromNode;
+            const snap = findMagneticSnapNode(
+              this.graph,
+              this.latestPos,
+              this.activeRoundLimit,
+              this.camera,
+              this.pointer.x,
+              this.pointer.y,
+              rect.width,
+              rect.height,
+              28,
+              -1,
+              this.linkEditorState.visualSpread
+            );
+            if (pending < 0) {
+              if (snap) {
+                this.callbacks.onLinkPickStart?.(snap.nodeId);
+              } else {
+                const hitLink = pickExistingLinkAtScreen(
+                  this.graph,
+                  this.latestPos,
+                  this.linkEditorState.links,
+                  this.camera,
+                  this.pointer.x,
+                  this.pointer.y,
+                  rect.width,
+                  rect.height,
+                  14,
+                  this.linkEditorState.visualSpread
+                );
+                if (hitLink) {
+                  this.callbacks.onLinkRemoveById?.(hitLink);
+                }
+              }
+            } else {
+              if (snap && snap.nodeId !== pending) {
+                this.callbacks.onLinkCommitPair?.(pending, snap.nodeId);
+              } else {
+                this.callbacks.onLinkCancelPending?.();
+              }
+            }
+          }
+        }
         return;
       }
       if (ev && ev.type === "pointerup" && this.interactMode === "embroidery") {

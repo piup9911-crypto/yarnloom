@@ -1656,6 +1656,84 @@ svg.icon {
   transform: translateY(0);
 }
 
+.link-chip-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  max-height: 62px;
+  overflow-y: auto;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(94, 79, 64, 0.16);
+}
+
+.link-quad-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(44, 163, 184, 0.14);
+  color: #17697a;
+  font-family: var(--font-mono);
+}
+
+.link-pair-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  background: rgba(255, 251, 245, 0.92);
+  border: 1px solid rgba(94, 79, 64, 0.22);
+  color: var(--ink-primary);
+}
+
+.link-pair-chip.is-seam {
+  border-color: rgba(212, 75, 50, 0.48);
+  background: rgba(212, 75, 50, 0.09);
+}
+
+.link-pair-chip.is-bridge {
+  border-color: rgba(34, 133, 153, 0.45);
+  background: rgba(34, 133, 153, 0.09);
+}
+
+.link-pair-chip .link-del-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.link-pair-chip .link-del-btn:hover {
+  color: #c92a2a;
+}
+
+.craft-btn.is-teal.is-active {
+  background: #228599;
+  border-color: #1b6d7e;
+  color: #fcfaf5;
+}
+
+.craft-btn.is-generate {
+  background: #b85337;
+  border-color: #9e432a;
+  color: #fcfaf5;
+  font-weight: 600;
+  padding: 4px 12px;
+}
+
+.craft-btn.is-generate:hover {
+  background: #a4462d;
+}
+
 @media (max-width: 1180px) {
   .workspace {
     grid-template-columns: 248px minmax(0, 1fr) 232px;

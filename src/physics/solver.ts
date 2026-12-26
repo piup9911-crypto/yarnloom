@@ -7,6 +7,7 @@ import type {
   TopologyGraph,
   YarnStyle
 } from "../core/types";
+import { buildLinkDerivedQuads, extractDefaultJoinLinks } from "../core/join-links";
 import { computeLayerThicknessProfile } from "../render/knit-surface-mesh";
 import { resolveYarnCapsuleCollisions, type YarnCapsule } from "./capsule-collision";
 import { computeSoftLayerContact } from "./cloth-world";
@@ -113,6 +114,7 @@ export class YarnPhysicsSolver {
   private smoothNeighbors: number[][] = [];
   private bloHinges: BloHingeConstraint[] = [];
   private surfaceQuads: SurfaceQuad[] = [];
+  private seamLockPairs: Array<[number, number]> = [];
   private baseHeight = 1.0;
 
   private grabbedNode = -1;
@@ -155,6 +157,7 @@ export class YarnPhysicsSolver {
     this.smoothNeighbors = Array.from({ length: n }, () => []);
     this.bloHinges = [];
     this.surfaceQuads = [];
+    this.seamLockPairs = [];
     this.grabbedNode = -1;
     this.grabbedPart = "body";
     this.hoodCloth.clear();
@@ -1453,42 +1456,58 @@ export class YarnPhysicsSolver {
       }
     }
 
-    // Tight slip-stitch kiss (`引拔相连`) locking the symmetric branch seam stitches cleanly together,
-    // plus saddle top-bridge edges closing the Front & Back 4-sided saddle quads (`L[11] <-> R[6]`, `R[5] <-> L[0]`)!
-    if (graph.joinSeamPairs && graph.joinSeamPairs.length > 0) {
-      for (const [u, v] of graph.joinSeamPairs) {
+    // Point-to-point Stitch Links (either user-confirmed C4D `customJoinLinks` OR clean mirror-symmetric defaults!):
+    // Builds tight locked slip-stitch seams (`seam`), 4-sided bridge edges (`quad-bridge`),
+    // AND diagonal shear bracing + watertight `surfaceQuads` for every 4-sided quad formed by those links!
+    const effectiveJoinLinks =
+      graph.customJoinLinks !== undefined
+        ? graph.customJoinLinks
+        : extractDefaultJoinLinks(graph);
+
+    if (effectiveJoinLinks.length > 0) {
+      for (const ln of effectiveJoinLinks) {
+        const isSeam = ln.kind === "seam";
+        const restFactor = ln.restFactor ?? (isSeam ? 0.34 : 0.88);
+        if (isSeam) {
+          this.seamLockPairs.push([ln.nodeA, ln.nodeB]);
+        }
         this.edges.push({
-          a: u,
-          b: v,
-          rest: this.baseHeight * 0.32,
+          a: ln.nodeA,
+          b: ln.nodeB,
+          rest: this.baseHeight * restFactor,
           restH: 0,
           latOffset: 0,
           kind: "course",
-          compliance: 0.001,
-          styleWidthScale: false,
-          isClosingRing: true
+          compliance: isSeam ? 0.001 : 0.006,
+          styleWidthScale: !isSeam,
+          isClosingRing: isSeam
         });
       }
-    }
-    if (graph.joinOrderedParents) {
-      for (const parents of Object.values(graph.joinOrderedParents)) {
-        const m = parents.length;
-        for (let k = 0; k < m; k++) {
-          const u = parents[k];
-          const v = parents[(k + 1) % m];
-          if (nodes[u].round !== nodes[v].round) {
-            this.edges.push({
-              a: u,
-              b: v,
-              rest: this.baseHeight * 0.92,
-              restH: 0,
-              latOffset: 0,
-              kind: "course",
-              compliance: 0.008,
-              styleWidthScale: true
-            });
-          }
-        }
+
+      // Derive every 4-sided quad formed by adjacent link pairs or child-round saddle links
+      // and reinforce with sign-invariant diagonal shear bracing (never push unoriented user quads into signed volume pressure!)
+      const linkQuads = buildLinkDerivedQuads(graph, effectiveJoinLinks);
+      for (const [q0, q1, q2, q3] of linkQuads) {
+        this.edges.push({
+          a: q0,
+          b: q2,
+          rest: this.baseHeight * 0.92,
+          restH: this.baseHeight * 0.92,
+          latOffset: 0,
+          kind: "shear",
+          compliance: 0.24,
+          styleWidthScale: true
+        });
+        this.edges.push({
+          a: q1,
+          b: q3,
+          rest: this.baseHeight * 0.92,
+          restH: this.baseHeight * 0.92,
+          latOffset: 0,
+          kind: "shear",
+          compliance: 0.24,
+          styleWidthScale: true
+        });
       }
     }
     // Gentle hoop roundness chords on slender branch tubes (e.g. 12X bunny ears) so each ear
@@ -2126,12 +2145,12 @@ export class YarnPhysicsSolver {
 
       // Re-lock multi-tube slip-stitch join seam pairs (`引拔相连`) after capsule repulsion
       // so interlocked seam stitches never get pried open into a gap between joined ears/legs!
-      const seamPairs = graph.joinSeamPairs;
-      if (seamPairs && seamPairs.length > 0) {
+      const activeSeamPairs = this.seamLockPairs;
+      if (activeSeamPairs.length > 0) {
         const seamRest = this.baseHeight * 0.34 * tension;
-        for (let sIdx = 0; sIdx < seamPairs.length; sIdx++) {
-          const seamU: number = seamPairs[sIdx][0];
-          const seamV: number = seamPairs[sIdx][1];
+        for (let sIdx = 0; sIdx < activeSeamPairs.length; sIdx++) {
+          const seamU: number = activeSeamPairs[sIdx][0];
+          const seamV: number = activeSeamPairs[sIdx][1];
           if (nodes[seamU].round >= limit || nodes[seamV].round >= limit) continue;
           const ou = seamU * 3;
           const ov = seamV * 3;

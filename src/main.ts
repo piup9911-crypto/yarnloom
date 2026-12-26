@@ -1,5 +1,12 @@
 import "./styles/studio.css";
 import { generateJisChartSvg } from "./chart2d/jis-svg";
+import {
+  applyJoinLinksToGraph,
+  buildLinkDerivedQuads,
+  createUserStitchLink,
+  extractDefaultJoinLinks,
+  formatStitchNodeShortLabel
+} from "./core/join-links";
 import { parsePattern } from "./core/parser";
 import { PATTERN_PRESETS } from "./core/presets";
 import { YARN_DYE_LOTS } from "./core/stitches";
@@ -17,6 +24,8 @@ import type {
   PhysicsParams,
   ShapeDiagnosis,
   SolverTelemetry,
+  StitchLink,
+  StitchLinkKind,
   TopologyGraph,
   YarnStyle
 } from "./core/types";
@@ -58,7 +67,8 @@ import { ICONS } from "./ui/icons";
 const FOLLOW_STORAGE_KEY = "yarnloom_follow_progress_v1";
 const CRAFT_ICONS = {
   needle: `<svg class="icon" viewBox="0 0 24 24"><path d="M19.5 4.5a2.1 2.1 0 0 0-3 0L5.5 15.5l-1.5 4.5 4.5-1.5L19.5 7.5a2.1 2.1 0 0 0 0-3z"/><path d="M15.5 8.5l-1 1"/><path d="M9 19c3.5 1.5 7.5.5 10-2.5"/></svg>`,
-  blush: `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3.2" stroke-dasharray="2 2"/><path d="M12 4.5v1.5M12 18v1.5M4.5 12H6M18 12h1.5"/></svg>`
+  blush: `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3.2" stroke-dasharray="2 2"/><path d="M12 4.5v1.5M12 18v1.5M4.5 12H6M18 12h1.5"/></svg>`,
+  link: `<svg class="icon" viewBox="0 0 24 24"><circle cx="6.5" cy="17.5" r="2.6"/><circle cx="17.5" cy="6.5" r="2.6"/><path d="M8.5 15.5l7-7" stroke-dasharray="2.4 2"/><path d="M14.5 17.5h4M16.5 15.5v4"/></svg>`
 };
 
 function escapeHtml(text: string): string {
@@ -117,6 +127,14 @@ interface StudioState {
   blushRadius: number;
   blushOpacity: number;
   blushSymmetric: boolean;
+  pendingJoinLinks: StitchLink[];
+  linkPendingFromNode: number;
+  linkHoverNode: number | null;
+  linkHoverWireId: string | null;
+  linkKind: StitchLinkKind;
+  linkVisualSpread: boolean;
+  linkPhaseShiftB: number;
+  preLinkRenderStyle: RenderViewStyle | null;
   editorParsed: ParseResult | null;
   editorGraph: TopologyGraph | null;
   doneRounds: Record<string, number[]>;
@@ -206,6 +224,7 @@ class YarnLoomStudio {
     embroideryModeBtn: HTMLButtonElement;
     blushModeBtn: HTMLButtonElement;
     tugModeBtn: HTMLButtonElement;
+    linkModeBtn: HTMLButtonElement;
     relaxBtn: HTMLButtonElement;
     resetCamBtn: HTMLButtonElement;
     gizmoBar: HTMLElement;
@@ -236,6 +255,18 @@ class YarnLoomStudio {
     craftBlushUndoBtn: HTMLButtonElement;
     craftBlushClearBtn: HTMLButtonElement;
     craftBlushResetBtn: HTMLButtonElement;
+    craftLinkPanel: HTMLElement;
+    linkSnapBadge: HTMLElement;
+    linkKindSeamBtn: HTMLButtonElement;
+    linkKindBridgeBtn: HTMLButtonElement;
+    linkSpreadBtn: HTMLButtonElement;
+    linkShiftMinusBtn: HTMLButtonElement;
+    linkShiftPlusBtn: HTMLButtonElement;
+    linkUndoBtn: HTMLButtonElement;
+    linkClearBtn: HTMLButtonElement;
+    linkResetBtn: HTMLButtonElement;
+    linkApplyBtn: HTMLButtonElement;
+    linkChipStrip: HTMLElement;
     stageHint: HTMLElement;
     statStrainVal: HTMLElement;
     statCapsulesVal: HTMLElement;
@@ -337,6 +368,14 @@ class YarnLoomStudio {
       blushRadius: 1.55,
       blushOpacity: 0.52,
       blushSymmetric: true,
+      pendingJoinLinks: [],
+      linkPendingFromNode: -1,
+      linkHoverNode: null,
+      linkHoverWireId: null,
+      linkKind: "seam",
+      linkVisualSpread: true,
+      linkPhaseShiftB: 0,
+      preLinkRenderStyle: null,
       editorParsed: null,
       editorGraph: null,
       doneRounds: loadSavedProgress(),
@@ -485,6 +524,7 @@ class YarnLoomStudio {
                     <button id="embroideryModeBtn" class="hud-pill">${CRAFT_ICONS.needle}<span data-i18n="interactEmbroidery"></span></button>
                     <button id="blushModeBtn" class="hud-pill">${CRAFT_ICONS.blush}<span data-i18n="interactBlush"></span></button>
                     <button id="tugModeBtn" class="hud-pill">${ICONS.hand}<span data-i18n="interactTug"></span></button>
+                    <button id="linkModeBtn" class="hud-pill">${CRAFT_ICONS.link}<span data-i18n="interactLink"></span></button>
                     <button id="relaxBtn" class="hud-pill">${ICONS.refresh}<span data-i18n="btnRelax"></span></button>
                     <button id="resetCamBtn" class="hud-pill">${ICONS.target}<span data-i18n="btnResetCam"></span></button>
                   </div>
@@ -556,6 +596,26 @@ class YarnLoomStudio {
                       <button id="craftBlushClearBtn" class="craft-btn" type="button" data-i18n="craftClear"></button>
                       <button id="craftBlushResetBtn" class="craft-btn" type="button" data-i18n="craftResetDefault"></button>
                     </div>
+                  </div>
+
+                  <div id="craftLinkPanel" class="craft-panel" style="display:none;">
+                    <div class="craft-row">
+                      <span id="linkSnapBadge" class="craft-hole-badge is-idle"></span>
+                      <div class="craft-plies-group" role="group" aria-label="Link Type">
+                        <button id="linkKindSeamBtn" class="craft-plies-btn is-active" type="button" data-i18n="linkKindSeam"></button>
+                        <button id="linkKindBridgeBtn" class="craft-plies-btn" type="button" data-i18n="linkKindBridge"></button>
+                      </div>
+                      <button id="linkSpreadBtn" class="craft-btn is-teal is-active" type="button" data-i18n="linkSpreadToggle"></button>
+                      <span class="craft-divider"></span>
+                      <button id="linkShiftMinusBtn" class="craft-btn" type="button" data-i18n="linkShiftMinus"></button>
+                      <button id="linkShiftPlusBtn" class="craft-btn" type="button" data-i18n="linkShiftPlus"></button>
+                      <button id="linkUndoBtn" class="craft-btn" type="button" data-i18n="craftUndo"></button>
+                      <button id="linkClearBtn" class="craft-btn" type="button" data-i18n="craftClear"></button>
+                      <button id="linkResetBtn" class="craft-btn" type="button" data-i18n="craftResetDefault"></button>
+                      <span class="craft-divider"></span>
+                      <button id="linkApplyBtn" class="craft-btn is-generate" type="button" data-i18n="linkApplyGenerate"></button>
+                    </div>
+                    <div id="linkChipStrip" class="link-chip-strip"></div>
                   </div>
                 </div>
 
@@ -840,6 +900,7 @@ class YarnLoomStudio {
       embroideryModeBtn: q<HTMLButtonElement>("embroideryModeBtn"),
       blushModeBtn: q<HTMLButtonElement>("blushModeBtn"),
       tugModeBtn: q<HTMLButtonElement>("tugModeBtn"),
+      linkModeBtn: q<HTMLButtonElement>("linkModeBtn"),
       relaxBtn: q<HTMLButtonElement>("relaxBtn"),
       resetCamBtn: q<HTMLButtonElement>("resetCamBtn"),
       gizmoBar: q("gizmoBar"),
@@ -870,6 +931,18 @@ class YarnLoomStudio {
       craftBlushUndoBtn: q<HTMLButtonElement>("craftBlushUndoBtn"),
       craftBlushClearBtn: q<HTMLButtonElement>("craftBlushClearBtn"),
       craftBlushResetBtn: q<HTMLButtonElement>("craftBlushResetBtn"),
+      craftLinkPanel: q("craftLinkPanel"),
+      linkSnapBadge: q("linkSnapBadge"),
+      linkKindSeamBtn: q<HTMLButtonElement>("linkKindSeamBtn"),
+      linkKindBridgeBtn: q<HTMLButtonElement>("linkKindBridgeBtn"),
+      linkSpreadBtn: q<HTMLButtonElement>("linkSpreadBtn"),
+      linkShiftMinusBtn: q<HTMLButtonElement>("linkShiftMinusBtn"),
+      linkShiftPlusBtn: q<HTMLButtonElement>("linkShiftPlusBtn"),
+      linkUndoBtn: q<HTMLButtonElement>("linkUndoBtn"),
+      linkClearBtn: q<HTMLButtonElement>("linkClearBtn"),
+      linkResetBtn: q<HTMLButtonElement>("linkResetBtn"),
+      linkApplyBtn: q<HTMLButtonElement>("linkApplyBtn"),
+      linkChipStrip: q("linkChipStrip"),
       stageHint: q("stageHint"),
       statShapeVal: q("statShapeVal"),
       statCapsulesVal: q("statCapsulesVal"),
@@ -1094,6 +1167,29 @@ class YarnLoomStudio {
       },
       onBlushDab: (hole) => {
         this.handleBlushDab(hole);
+      },
+      onLinkHoverNode: (nodeId, hoverLinkId) => {
+        this.state.linkHoverNode = nodeId;
+        this.state.linkHoverWireId = hoverLinkId;
+        this.updateLinkSnapBadge();
+      },
+      onLinkPickStart: (nodeId) => {
+        this.state.linkPendingFromNode = nodeId;
+        this.syncLinkOverlay();
+        this.renderCraftBar();
+      },
+      onLinkCommitPair: (nodeA, nodeB) => {
+        this.handleLinkCommitPair(nodeA, nodeB);
+      },
+      onLinkRemoveById: (linkId) => {
+        this.removePendingLinkById(linkId);
+      },
+      onLinkCancelPending: () => {
+        if (this.state.linkPendingFromNode >= 0) {
+          this.state.linkPendingFromNode = -1;
+          this.syncLinkOverlay();
+          this.renderCraftBar();
+        }
       }
     });
     this.scene3d.setSymmetryEnabled(this.state.symmetryEnabled);
@@ -1656,13 +1752,32 @@ class YarnLoomStudio {
 
   private renderCraftBar(): void {
     const mode = this.state.interactMode;
-    const showCraft = mode === "embroidery" || mode === "blush";
+    const showCraft = mode === "embroidery" || mode === "blush" || mode === "link";
     this.refs.craftBar.style.display = showCraft ? "flex" : "none";
     if (!showCraft) return;
 
     this.refs.craftEmbroideryPanel.style.display = mode === "embroidery" ? "flex" : "none";
     this.refs.craftBlushPanel.style.display = mode === "blush" ? "flex" : "none";
-    this.buildCraftSwatches();
+    this.refs.craftLinkPanel.style.display = mode === "link" ? "flex" : "none";
+    if (mode !== "link") {
+      this.buildCraftSwatches();
+    }
+
+    if (mode === "link") {
+      this.updateLinkSnapBadge();
+      this.refs.linkKindSeamBtn.classList.toggle("is-active", this.state.linkKind === "seam");
+      this.refs.linkKindBridgeBtn.classList.toggle("is-active", this.state.linkKind === "quad-bridge");
+      this.refs.linkSpreadBtn.classList.toggle("is-active", this.state.linkVisualSpread);
+      const hasMulti = Boolean(this.state.graph?.hasBranchJoin);
+      this.refs.linkSpreadBtn.style.display = hasMulti ? "inline-flex" : "none";
+      this.refs.linkShiftMinusBtn.style.display = hasMulti ? "inline-flex" : "none";
+      this.refs.linkShiftPlusBtn.style.display = hasMulti ? "inline-flex" : "none";
+      this.refs.linkUndoBtn.disabled =
+        this.state.linkPendingFromNode < 0 && this.state.pendingJoinLinks.length === 0;
+      this.refs.linkClearBtn.disabled = this.state.pendingJoinLinks.length === 0;
+      this.renderLinkChipStrip();
+      return;
+    }
 
     if (mode === "embroidery") {
       this.updateCraftHoleBadge();
@@ -1822,6 +1937,153 @@ class YarnLoomStudio {
     this.renderCraftBar();
   }
 
+  private syncLinkOverlay(): void {
+    this.scene3d.setLinkEditorState({
+      links: this.state.pendingJoinLinks,
+      pendingFromNode: this.state.linkPendingFromNode,
+      linkKind: this.state.linkKind,
+      visualSpread: this.state.linkVisualSpread
+    });
+  }
+
+  private updateLinkSnapBadge(): void {
+    const g = this.state.graph;
+    if (!g) {
+      this.refs.linkSnapBadge.textContent = this.t("linkSnapIdle");
+      this.refs.linkSnapBadge.classList.add("is-idle");
+      return;
+    }
+    if (this.state.linkHoverWireId && this.state.linkPendingFromNode < 0) {
+      this.refs.linkSnapBadge.textContent = this.t("linkDeleteHint");
+      this.refs.linkSnapBadge.classList.remove("is-idle");
+      return;
+    }
+    const fromId = this.state.linkPendingFromNode;
+    const snapId = this.state.linkHoverNode;
+    if (fromId >= 0) {
+      const fromLbl = formatStitchNodeShortLabel(g, fromId, this.state.lang);
+      if (snapId !== null && snapId >= 0 && snapId !== fromId) {
+        const toLbl = formatStitchNodeShortLabel(g, snapId, this.state.lang);
+        this.refs.linkSnapBadge.textContent = `${fromLbl} ↔ ${toLbl}`;
+      } else {
+        this.refs.linkSnapBadge.textContent = `${this.t("linkFromPrefix")}：${fromLbl}`;
+      }
+      this.refs.linkSnapBadge.classList.remove("is-idle");
+      return;
+    }
+    if (snapId !== null && snapId >= 0) {
+      const lbl = formatStitchNodeShortLabel(g, snapId, this.state.lang);
+      this.refs.linkSnapBadge.textContent = `${this.t("linkSnapPrefix")}：${lbl}`;
+      this.refs.linkSnapBadge.classList.remove("is-idle");
+    } else {
+      this.refs.linkSnapBadge.textContent = this.t("linkSnapIdle");
+      this.refs.linkSnapBadge.classList.add("is-idle");
+    }
+  }
+
+  private renderLinkChipStrip(): void {
+    const strip = this.refs.linkChipStrip;
+    strip.innerHTML = "";
+    const g = this.state.graph;
+    if (!g) return;
+
+    const quadCount = buildLinkDerivedQuads(g, this.state.pendingJoinLinks).length;
+    const quadBadge = document.createElement("span");
+    quadBadge.className = "link-quad-badge";
+    quadBadge.textContent = `${this.t("linkQuadsLabel")}: ${quadCount}`;
+    strip.appendChild(quadBadge);
+
+    for (const ln of this.state.pendingJoinLinks) {
+      const chip = document.createElement("span");
+      chip.className = `link-pair-chip ${ln.kind === "seam" ? "is-seam" : "is-bridge"}`;
+      const aLbl = formatStitchNodeShortLabel(g, ln.nodeA, this.state.lang);
+      const bLbl = formatStitchNodeShortLabel(g, ln.nodeB, this.state.lang);
+      const tag = ln.kind === "seam" ? this.t("linkKindSeam") : this.t("linkKindBridge");
+      const txt = document.createElement("span");
+      txt.textContent = `${aLbl} ↔ ${bLbl} · ${tag}`;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "link-del-btn";
+      del.textContent = "×";
+      del.title = this.t("linkDeleteHint");
+      del.addEventListener("click", () => this.removePendingLinkById(ln.id));
+      chip.append(txt, del);
+      strip.appendChild(chip);
+    }
+  }
+
+  private handleLinkCommitPair(nodeA: number, nodeB: number): void {
+    if (nodeA === nodeB) {
+      this.state.linkPendingFromNode = -1;
+      this.syncLinkOverlay();
+      this.renderCraftBar();
+      return;
+    }
+    const lo = Math.min(nodeA, nodeB);
+    const hi = Math.max(nodeA, nodeB);
+    // Replace existing pair if user re-links the same 2 vertices (e.g. changing seam <-> quad-bridge)
+    const filtered = this.state.pendingJoinLinks.filter(
+      (l) => !(Math.min(l.nodeA, l.nodeB) === lo && Math.max(l.nodeA, l.nodeB) === hi)
+    );
+    const nextLink = createUserStitchLink(nodeA, nodeB, this.state.linkKind, this.craftStrokeSeq++);
+    this.state.pendingJoinLinks = [...filtered, nextLink];
+    this.state.linkPendingFromNode = -1;
+    this.syncLinkOverlay();
+    this.renderCraftBar();
+  }
+
+  private removePendingLinkById(linkId: string): void {
+    this.state.pendingJoinLinks = this.state.pendingJoinLinks.filter((l) => l.id !== linkId);
+    if (this.state.linkHoverWireId === linkId) {
+      this.state.linkHoverWireId = null;
+    }
+    this.syncLinkOverlay();
+    this.renderCraftBar();
+  }
+
+  private applyPendingJoinLinksAndGenerate(): void {
+    if (!this.state.graph) return;
+    const nextGraph = applyJoinLinksToGraph(this.state.graph, this.state.pendingJoinLinks);
+    this.state.graph = nextGraph;
+    if (this.state.activePartId === "body") {
+      this.state.editorGraph = nextGraph;
+    }
+    this.state.linkPendingFromNode = -1;
+    this.state.linkHoverNode = null;
+    this.state.linkHoverWireId = null;
+
+    // Exit Link Edit mode cleanly and restore user's preferred 3D view (e.g. 3D Yarn!)
+    const restoreStyle = this.state.preLinkRenderStyle ?? "yarn";
+    this.state.preLinkRenderStyle = null;
+    this.state.interactMode = "orbit";
+    this.state.renderStyle = restoreStyle;
+    this.refs.orbitModeBtn.classList.add("is-active");
+    this.refs.embroideryModeBtn.classList.remove("is-active");
+    this.refs.blushModeBtn.classList.remove("is-active");
+    this.refs.tugModeBtn.classList.remove("is-active");
+    this.refs.linkModeBtn.classList.remove("is-active");
+    document.querySelectorAll<HTMLButtonElement>("[data-render]").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.render === restoreStyle);
+    });
+
+    this.scene3d.setInteractMode("orbit");
+    this.scene3d.setTopology(nextGraph);
+    this.scene3d.setRenderStyle(restoreStyle);
+    this.settledFrames = 0;
+    this.postPhysics({
+      type: "load",
+      graph: nextGraph,
+      params: this.state.physics,
+      activeRoundLimit: this.state.activeRoundLimit,
+      hoodGraph: this.getActiveHoodOverlayGraph(),
+      hoodTransform: this.getActiveHoodTransform()
+    });
+    this.refs.stageHint.textContent = this.getStageHintForMode("orbit");
+    this.renderGizmoBar();
+    this.renderCraftBar();
+    this.showToast(this.t("toastLinksApplied"));
+  }
+
   private getStageHintForMode(mode: InteractMode): string {
     switch (mode) {
       case "embroidery":
@@ -1830,6 +2092,8 @@ class YarnLoomStudio {
         return this.t("hintBlush");
       case "tug":
         return this.t("hintTug");
+      case "link":
+        return this.t("hintLink");
       default:
         return this.state.soloPartId !== null ? this.t("hintSoloInspect") : this.t("hintOrbit");
     }
@@ -1846,6 +2110,7 @@ class YarnLoomStudio {
     // once converged (0% idle CPU / battery friendly on mobile!), waking instantaneously on any edit or slider move!
     this.stepTimer = window.setInterval(() => {
       if (!this.state.graph || this.state.graph.nodes.length === 0) return;
+      if (this.state.interactMode === "link") return;
       if (!this.isGrabbing && this.settledFrames > 28) return;
       this.postPhysics({ type: "step", substeps: 2 });
     }, 32);
@@ -2384,6 +2649,13 @@ class YarnLoomStudio {
     this.state.graph = graph;
     this.state.editorParsed = parsed;
     this.state.editorGraph = graph;
+    this.state.linkPhaseShiftB = 0;
+    this.state.linkPendingFromNode = -1;
+    this.state.linkHoverNode = null;
+    this.state.linkHoverWireId = null;
+    this.state.pendingJoinLinks = extractDefaultJoinLinks(graph, 0);
+    this.state.linkVisualSpread = Boolean(graph.hasBranchJoin);
+    this.syncLinkOverlay();
 
     const maxR = Math.max(1, graph.roundRanges.length);
     this.state.activeRoundLimit = maxR;
@@ -3094,6 +3366,32 @@ class YarnLoomStudio {
           return;
         }
       }
+      if (this.state.interactMode === "link") {
+        if (ev.key === "Escape") {
+          if (this.state.linkPendingFromNode >= 0) {
+            this.state.linkPendingFromNode = -1;
+            this.syncLinkOverlay();
+            this.renderCraftBar();
+          }
+          return;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
+          ev.preventDefault();
+          if (this.state.linkPendingFromNode >= 0) {
+            this.state.linkPendingFromNode = -1;
+          } else if (this.state.pendingJoinLinks.length > 0) {
+            this.state.pendingJoinLinks = this.state.pendingJoinLinks.slice(0, -1);
+          }
+          this.syncLinkOverlay();
+          this.renderCraftBar();
+          return;
+        }
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          this.applyPendingJoinLinksAndGenerate();
+          return;
+        }
+      }
       if (this.state.interactMode === "blush") {
         if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
           ev.preventDefault();
@@ -3156,11 +3454,44 @@ class YarnLoomStudio {
 
     const setInteract = (mode: InteractMode) => {
       this.closePartContextMenu();
-      if (this.state.interactMode === "embroidery" && mode !== "embroidery") {
+      const prevMode = this.state.interactMode;
+      if (prevMode === "embroidery" && mode !== "embroidery") {
         if (this.state.pendingEmbroideryPoints.length >= 2) {
           this.commitPendingEmbroideryStroke(true);
         } else {
           this.cancelPendingEmbroideryStroke();
+        }
+      }
+      if (mode === "link" && prevMode !== "link") {
+        this.state.preLinkRenderStyle = this.state.renderStyle;
+        this.state.linkPendingFromNode = -1;
+        this.state.linkHoverNode = null;
+        this.state.linkHoverWireId = null;
+        if (this.state.graph) {
+          this.state.pendingJoinLinks =
+            this.state.graph.customJoinLinks !== undefined
+              ? this.state.graph.customJoinLinks.map((l) => ({ ...l }))
+              : extractDefaultJoinLinks(this.state.graph, this.state.linkPhaseShiftB);
+          this.state.linkVisualSpread = Boolean(this.state.graph.hasBranchJoin);
+        }
+        this.state.renderStyle = "skeleton";
+        document.querySelectorAll<HTMLButtonElement>("[data-render]").forEach((b) => {
+          b.classList.toggle("is-active", b.dataset.render === "skeleton");
+        });
+        this.scene3d.setRenderStyle("skeleton");
+        this.syncLinkOverlay();
+      } else if (prevMode === "link" && mode !== "link") {
+        this.state.linkPendingFromNode = -1;
+        this.state.linkHoverNode = null;
+        this.state.linkHoverWireId = null;
+        if (this.state.preLinkRenderStyle) {
+          const restore = this.state.preLinkRenderStyle;
+          this.state.preLinkRenderStyle = null;
+          this.state.renderStyle = restore;
+          document.querySelectorAll<HTMLButtonElement>("[data-render]").forEach((b) => {
+            b.classList.toggle("is-active", b.dataset.render === restore);
+          });
+          this.scene3d.setRenderStyle(restore);
         }
       }
       this.state.interactMode = mode;
@@ -3168,6 +3499,7 @@ class YarnLoomStudio {
       this.refs.embroideryModeBtn.classList.toggle("is-active", mode === "embroidery");
       this.refs.blushModeBtn.classList.toggle("is-active", mode === "blush");
       this.refs.tugModeBtn.classList.toggle("is-active", mode === "tug");
+      this.refs.linkModeBtn.classList.toggle("is-active", mode === "link");
       this.scene3d.setInteractMode(mode);
       this.refs.stageHint.textContent = this.getStageHintForMode(mode);
       this.renderGizmoBar();
@@ -3177,6 +3509,64 @@ class YarnLoomStudio {
     this.refs.embroideryModeBtn.addEventListener("click", () => setInteract("embroidery"));
     this.refs.blushModeBtn.addEventListener("click", () => setInteract("blush"));
     this.refs.tugModeBtn.addEventListener("click", () => setInteract("tug"));
+    this.refs.linkModeBtn.addEventListener("click", () => setInteract("link"));
+
+    // C4D Magnetic Link Editor toolbar bindings
+    this.refs.linkKindSeamBtn.addEventListener("click", () => {
+      this.state.linkKind = "seam";
+      this.syncLinkOverlay();
+      this.renderCraftBar();
+    });
+    this.refs.linkKindBridgeBtn.addEventListener("click", () => {
+      this.state.linkKind = "quad-bridge";
+      this.syncLinkOverlay();
+      this.renderCraftBar();
+    });
+    this.refs.linkSpreadBtn.addEventListener("click", () => {
+      this.state.linkVisualSpread = !this.state.linkVisualSpread;
+      this.syncLinkOverlay();
+      this.renderCraftBar();
+    });
+    const nudgeBranchPhase = (delta: number) => {
+      if (!this.state.graph) return;
+      this.state.linkPhaseShiftB += delta;
+      this.state.linkPendingFromNode = -1;
+      this.state.pendingJoinLinks = extractDefaultJoinLinks(
+        this.state.graph,
+        this.state.linkPhaseShiftB
+      );
+      this.syncLinkOverlay();
+      this.renderCraftBar();
+    };
+    this.refs.linkShiftMinusBtn.addEventListener("click", () => nudgeBranchPhase(-1));
+    this.refs.linkShiftPlusBtn.addEventListener("click", () => nudgeBranchPhase(1));
+    this.refs.linkUndoBtn.addEventListener("click", () => {
+      if (this.state.linkPendingFromNode >= 0) {
+        this.state.linkPendingFromNode = -1;
+      } else if (this.state.pendingJoinLinks.length > 0) {
+        this.state.pendingJoinLinks = this.state.pendingJoinLinks.slice(0, -1);
+      }
+      this.syncLinkOverlay();
+      this.renderCraftBar();
+    });
+    this.refs.linkClearBtn.addEventListener("click", () => {
+      this.state.linkPendingFromNode = -1;
+      this.state.pendingJoinLinks = [];
+      this.syncLinkOverlay();
+      this.renderCraftBar();
+    });
+    this.refs.linkResetBtn.addEventListener("click", () => {
+      if (!this.state.graph) return;
+      this.state.linkPhaseShiftB = 0;
+      this.state.linkPendingFromNode = -1;
+      this.state.pendingJoinLinks = extractDefaultJoinLinks(this.state.graph, 0);
+      this.syncLinkOverlay();
+      this.renderCraftBar();
+      this.showToast(this.t("toastLinksReset"));
+    });
+    this.refs.linkApplyBtn.addEventListener("click", () => {
+      this.applyPendingJoinLinksAndGenerate();
+    });
 
     this.refs.relaxBtn.addEventListener("click", () => {
       this.rebuildFromEditor(false);

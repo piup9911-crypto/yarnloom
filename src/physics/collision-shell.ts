@@ -556,8 +556,13 @@ function compileLayer(input: ShellLayerInput): CompiledLayer | null {
 
     const joinParents = graph.joinOrderedParents?.[nextRaw.roundIndex];
     if (joinParents && joinParents.length >= 3 && !nextRaw.isOpen) {
-      const nextAligned = emitClosedRingStrip(positions, joinParents, nextRaw.verts, rawTris);
-      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: nextAligned, isOpen: false });
+      // joinOrderedParents is already in exact 1-to-1 topological parent order
+      // matching nextRaw.verts; zip directly to prevent geometric reverse heuristics
+      // from ever flipping winding on joined branch rims.
+      const aSeq = [...joinParents, joinParents[0]];
+      const bSeq = [...nextRaw.verts, nextRaw.verts[0]];
+      emitOpenStrip(positions, aSeq, bSeq, rawTris);
+      alignedRounds.push({ roundIndex: nextRaw.roundIndex, verts: nextRaw.verts, isOpen: false });
       continue;
     }
 

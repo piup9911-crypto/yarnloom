@@ -3,6 +3,18 @@ export type LoopModifier = "both" | "blo" | "flo";
 export type ConstructionMode = "round" | "flat";
 export type YarnStyle = "yu" | "yo";
 export type StitchArchetype = "sc" | "hdc" | "dc" | "fpdc" | "bpdc" | "tr" | "sl" | "ch" | "puff";
+export type StitchLinkKind = "seam" | "quad-bridge";
+
+export interface StitchLink {
+  id: string;
+  nodeA: number;
+  nodeB: number;
+  kind: StitchLinkKind;
+  /** Optional rest distance multiplier relative to base stitch height */
+  restFactor?: number;
+  /** True when auto-proposed by the system default linker */
+  auto?: boolean;
+}
 
 export type StitchCode =
   | "X"
@@ -189,6 +201,8 @@ export interface TopologyGraph {
   joinOrderedParents?: Record<number, number[]>;
   /** Seam stitch pairs [nodeA, nodeB] stitched together at multi-tube junctions */
   joinSeamPairs?: Array<[number, number]>;
+  /** User-editable / system-proposed point-to-point stitch links (C4D Stitch-and-Sew / Bridge workflow) */
+  customJoinLinks?: StitchLink[];
 }
 
 export interface PhysicsParams {
