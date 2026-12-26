@@ -619,14 +619,14 @@ function compileLayer(input: ShellLayerInput): CompiledLayer | null {
   const isMagicRingStart =
     alignedRounds.length > 1 &&
     !firstRound.isOpen &&
-    !graph.rounds[firstRound.roundIndex]?.chainRingSize &&
+    (graph.rounds[firstRound.roundIndex]?.chainRingSize ?? 0) < 12 &&
     firstRound.verts.length >= 3 &&
     firstRound.verts.length <= 14 &&
     firstRound.verts.length <= maxRoundCount * 0.55;
 
   if (
     !firstRound.isOpen &&
-    !graph.rounds[firstRound.roundIndex]?.chainRingSize &&
+    (graph.rounds[firstRound.roundIndex]?.chainRingSize ?? 0) < 12 &&
     firstRound.verts.length >= 3 &&
     (closedEndCaps || isMagicRingStart)
   ) {

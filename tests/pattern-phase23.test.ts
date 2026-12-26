@@ -116,8 +116,9 @@ describe("Phase 2 + 3: Generic Pattern Syntax, Shells, Spikes, Ovals & Secondary
 
     // Star base R3 has sharp star tips vs k2 valleys
     expect(r3Stats.maxR / r3Stats.minR).toBeGreaterThan(1.22);
-    // BLO 90° wall preserves the 5-point star outline all the way up to the R10 rim!
+    // BLO 90° wall preserves the 5-point star outline all the way up to the R10 rim without collapsing inward!
     expect(r10Stats.maxR / r10Stats.minR).toBeGreaterThan(1.18);
+    expect(r10Stats.minR).toBeGreaterThan(r3Stats.minR * 0.94);
     // Wall stands upright cleanly above flat star base
     expect(Math.abs(r10Stats.meanY - r3Stats.meanY)).toBeGreaterThan(3.5);
     // Secondary R3 rim trim hugs R3 cleanly (NOT floating up at R10!)

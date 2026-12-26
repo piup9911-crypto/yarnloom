@@ -1091,6 +1091,24 @@ export class CrochetScene3D {
         }
       }
     }
+    // Render multi-tube slip-stitch seam (`引拔相连`) and front/back saddle bridges so 4-sided quads close cleanly!
+    if (this.graph.joinSeamPairs) {
+      for (const [u, v] of this.graph.joinSeamPairs) {
+        segPairs.push([u, v, 0]);
+      }
+    }
+    if (this.graph.joinOrderedParents) {
+      for (const parents of Object.values(this.graph.joinOrderedParents)) {
+        const m = parents.length;
+        for (let k = 0; k < m; k++) {
+          const u = parents[k];
+          const v = parents[(k + 1) % m];
+          if (nodes[u].round !== nodes[v].round) {
+            segPairs.push([u, v, 0]);
+          }
+        }
+      }
+    }
 
     const posArr = new Float32Array(segPairs.length * 6);
     const colArr = new Float32Array(segPairs.length * 6);
@@ -1413,8 +1431,9 @@ export class CrochetScene3D {
               const rLen = Math.hypot(rx, rz) || 1;
               this.tmpU.set(rx / rLen, 0, rz / rLen).multiplyScalar(0.55);
               this.tmpParent.copy(this.tmpPos).sub(this.tmpU);
-            } else if (rdMeta?.chainRingSize) {
-              // Chain-Ring start (`8ch引拔成环`): leave an authentic open central eyelet hole instead of pinching shut!
+            } else if ((rdMeta?.chainRingSize ?? 0) >= 12) {
+              // Wide open lace chain-ring (`>= 12ch`): preserve central eyelet hole;
+              // tightly packed chain rings (e.g. 8ch w/ 15F) and Magic Rings pull cleanly shut!
               const rx = this.tmpPos.x - roundCx[nd.round];
               const ry = this.tmpPos.y - roundCy[nd.round];
               const rz = this.tmpPos.z - roundCz[nd.round];

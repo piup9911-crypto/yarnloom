@@ -228,13 +228,13 @@ export const PATTERN_PRESETS: PatternPreset[] = [
     physics: {
       yarnStyle: "yu",
       tension: 0.98,
-      yarnPlumpness: 1.08,
+      yarnPlumpness: 1.14,
       stuffing: 0,
       drawstring: 0,
-      bendingStiffness: 0.64,
-      strandCoupling: 0.52,
-      bloTorque: 0.92,
-      yarnElasticity: 0.36
+      bendingStiffness: 0.88,
+      strandCoupling: 0.50,
+      bloTorque: 0.94,
+      yarnElasticity: 0.28
     },
     patternCn: [
       "R1: 8ch引拔成环，环内钩15F",

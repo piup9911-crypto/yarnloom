@@ -31,6 +31,8 @@ interface BendConstraint {
   latOffset: number;
   isCourse: boolean;
   styleWidthScale: boolean;
+  /** Two-way rest-curvature lock preserving non-circular star/oval corners & straight wall crispness */
+  twoWay?: boolean;
 }
 
 interface BloHingeConstraint {
@@ -170,13 +172,31 @@ export class YarnPhysicsSolver {
 
     this.buildConstraints(graph);
 
+    // Only engage gentle progressive pre-stuffing on dolls with an abrupt closing decrease
+    // (e.g. `18A` shrinking 36 -> 18 in 1 round) so gentle dolls like Snowman stay bit-for-bit unchanged!
+    const preCloseCnt =
+      this.closedBottomRound >= 2 ? graph.roundRanges[this.closedBottomRound - 2]?.count ?? 0 : 0;
+    const prePreCloseCnt =
+      this.closedBottomRound >= 3
+        ? graph.roundRanges[this.closedBottomRound - 3]?.count ?? preCloseCnt
+        : preCloseCnt;
+    const hasAbruptClosingDrop = prePreCloseCnt > 0 && preCloseCnt < prePreCloseCnt * 0.62;
+
     for (let r = 0; r < graph.roundRanges.length; r++) {
       if (r > 0 && graph.mode === "round") {
         this.reanchorRoundToLiveParents(graph, r);
       }
       this.activeRoundLimit = r + 1;
+      const isClosingWithStuffing =
+        hasAbruptClosingDrop &&
+        this.closedBottomRound >= 0 &&
+        this.params.stuffing > 0.1 &&
+        r >= Math.max(4, this.closedBottomRound - 3);
+      if (isClosingWithStuffing) {
+        this.targetVolume = Math.max(this.targetVolume, this.computeSignedVolume());
+      }
       for (let it = 0; it < 14; it++) {
-        this.stepInternal(1, true, false);
+        this.stepInternal(1, true, isClosingWithStuffing);
       }
     }
 
@@ -551,10 +571,11 @@ export class YarnPhysicsSolver {
           prevY = 0;
           continue;
         }
-        // Chain-Ring start (e.g. `8ch引拔成环，环内钩15F`): preserve an open central ring hole!
-        if (rdInfo?.chainRingSize && rdInfo.chainRingSize >= 3) {
-          const ringHoleR = (rdInfo.chainRingSize * 0.65 * LhBase) / (2 * Math.PI);
-          curR = Math.max(targetR, ringHoleR + stepLen * 0.88);
+        // Chain-Ring start (e.g. `8ch引拔成环，环内钩15F`): tightly packed yarns close the center snugly;
+        // only very wide open lace rings (`>= 12ch`) reserve a wider inner hole!
+        if (rdInfo?.chainRingSize && rdInfo.chainRingSize >= 12) {
+          const ringHoleR = (rdInfo.chainRingSize * 0.55 * LhBase) / (2 * Math.PI);
+          curR = Math.max(targetR, ringHoleR + stepLen * 0.82);
         } else {
           curR = Math.max(0.50, targetR);
         }
@@ -714,9 +735,18 @@ export class YarnPhysicsSolver {
         }
 
         const dr = targetR - prevRadius;
+        // Small tubular crown dome (e.g. bunny ear tips `6X -> 6V -> 12X`):
+        // give the 2nd round a soft spherical cap drop instead of a flat tin-can lid!
+        const isSlenderCrownR2 =
+          Boolean(bInfo && bInfo.localRoundIndex === 1 && count <= 14 && (prevRg?.count ?? 0) <= 8);
         if (isBloRound) {
           curR = prevRadius * 0.99;
           curY = prevY + dirY * stepLen * 0.96;
+        } else if (isSlenderCrownR2) {
+          curR = Math.min(targetR, prevRadius + stepLen * 0.78);
+          const dRad = Math.max(0, curR - prevRadius);
+          const dy = Math.sqrt(Math.max(0.08, stepLen * stepLen - dRad * dRad));
+          curY = prevY + dirY * Math.max(dy, stepLen * 0.56);
         } else if (dr >= 0 && dr < stepLen * 0.955) {
           curR = targetR;
           const dy = Math.sqrt(Math.max(0, stepLen * stepLen - dr * dr));
@@ -730,9 +760,14 @@ export class YarnPhysicsSolver {
           const excess = dr - stepLen;
           waveAmp = Math.min(1.1, Math.sqrt(Math.max(0.01, excess * stepLen)) * 0.72);
         } else {
-          const absDr = Math.min(stepLen * 0.92, Math.abs(dr));
+          // Steep decrease (e.g. `18A` shrinking 36 -> 18): pull smoothly closer to `targetR`
+          // so the ring does NOT Euler-buckle inward into a two-lobed chin cleft!
+          const steepDrop = Math.abs(dr) > stepLen * 1.15;
+          const absDr = steepDrop
+            ? Math.min(Math.abs(dr) * 0.78, stepLen * 1.12)
+            : Math.min(stepLen * 0.92, Math.abs(dr));
           curR = Math.max(0.28, prevRadius - absDr);
-          const dy = Math.sqrt(Math.max(0.04, stepLen * stepLen - absDr * absDr));
+          const dy = Math.sqrt(Math.max(0.10, stepLen * stepLen - Math.min(absDr, stepLen * 0.92) ** 2));
           curY = prevY + dirY * dy;
         }
       }
@@ -814,9 +849,14 @@ export class YarnPhysicsSolver {
     const rdInfo = graph.rounds[r];
     const rg = graph.roundRanges[r];
     if (!rdInfo || !rg || rg.count === 0) return;
-    // Never interfere with pre-aligned multi-tube branch/join geometry (e.g. twin-ear bunny)!
+    // Never interfere with pre-aligned multi-tube branch/join geometry, drawstring cinch zones, or waffle post-stitch ribs!
     if (graph.hasBranchJoin) return;
+    if (graph.drawstringRound >= 0 && r >= graph.drawstringRound) return;
     if (rdInfo.branch?.isBranchStart || (rdInfo.branch?.joinSourceRounds?.length ?? 0) >= 2) return;
+    for (let k = 0; k < rg.count; k++) {
+      const code = graph.nodes[rg.start + k].code;
+      if (code === "FPDC" || code === "BPDC") return;
+    }
 
     const LhBase = this.baseHeight * this.params.tension;
     const dirY = this.growDir;
@@ -931,6 +971,60 @@ export class YarnPhysicsSolver {
           true
         );
       }
+      // Record two-way Rest-Curvature Shape-Lock Bends directly from the LIVE settled star/oval outline!
+      // Keeps every flat star wall razor-straight & every star valley plump under user Fabric Firmness (`bendingStiffness`),
+      // without ever prying sharp star corners open into a bland circle!
+      if (prevAnisotropy > 1.12 && count >= 12) {
+        const mech = getStyleMechanics(this.params.yarnStyle);
+        const effW = mech.widthRatio * this.params.tension;
+        const tensionVal = this.params.tension;
+        for (let k = 0; k < count; k++) {
+          const a = start + k;
+          const c = start + ((k + 2) % count);
+          const oa = a * 3;
+          const oc = c * 3;
+          const liveChord = Math.hypot(
+            this.pos[oc] - this.pos[oa],
+            this.pos[oc + 1] - this.pos[oa + 1],
+            this.pos[oc + 2] - this.pos[oa + 2]
+          );
+          if (liveChord > 0.25) {
+            const styleScale2 = !graph.nodes[a].independentWidth && !graph.nodes[c].independentWidth;
+            const denom2 = styleScale2 ? effW : tensionVal;
+            this.bendConstraints.push({
+              a,
+              b: c,
+              rest: liveChord / Math.max(1e-4, denom2),
+              latOffset: 0,
+              isCourse: true,
+              styleWidthScale: styleScale2,
+              twoWay: true
+            });
+          }
+          if (count >= 30) {
+            const d = start + ((k + 3) % count);
+            const od = d * 3;
+            const liveChord3 = Math.hypot(
+              this.pos[od] - this.pos[oa],
+              this.pos[od + 1] - this.pos[oa + 1],
+              this.pos[od + 2] - this.pos[oa + 2]
+            );
+            if (liveChord3 > 0.4) {
+              const styleScale3 = !graph.nodes[a].independentWidth && !graph.nodes[d].independentWidth;
+              const denom3 = styleScale3 ? effW : tensionVal;
+              this.bendConstraints.push({
+                a,
+                b: d,
+                rest: liveChord3 / Math.max(1e-4, denom3),
+                latOffset: 0,
+                isCourse: true,
+                styleWidthScale: styleScale3,
+                twoWay: true
+              });
+            }
+          }
+        }
+      }
       return;
     }
 
@@ -1015,6 +1109,60 @@ export class YarnPhysicsSolver {
         }
         if (minRR > 0.15 && minRR < Infinity) {
           roundAnisotropy = maxRR / minRR;
+        }
+      }
+
+      // Preserve oval foundation chain elongation (e.g. `5ch（回到倒数第二个单山钩）`):
+      // lock R0's seeded stadium rest-chords two-way so oval soles/paws never inflate into a circle!
+      if (isRound && r === 0 && (graph.rounds[0]?.ovalChainLength ?? 0) >= 3 && count >= 8) {
+        const mech0 = getStyleMechanics(this.params.yarnStyle);
+        const effW0 = mech0.widthRatio * this.params.tension;
+        for (let k = 0; k < count; k++) {
+          const a0 = start + k;
+          const c0 = start + ((k + 2) % count);
+          const oa0 = a0 * 3;
+          const oc0 = c0 * 3;
+          const chord0 = Math.hypot(
+            this.pos[oc0] - this.pos[oa0],
+            this.pos[oc0 + 1] - this.pos[oa0 + 1],
+            this.pos[oc0 + 2] - this.pos[oa0 + 2]
+          );
+          if (chord0 > 0.25) {
+            const ss0 = !nodes[a0].independentWidth && !nodes[c0].independentWidth;
+            this.bendConstraints.push({
+              a: a0,
+              b: c0,
+              rest: chord0 / Math.max(1e-4, ss0 ? effW0 : this.params.tension),
+              latOffset: 0,
+              isCourse: true,
+              styleWidthScale: ss0,
+              twoWay: true
+            });
+          }
+          // Cross-spine tie across the shared foundation chain (`5ch` spine connects front & back halves of an oval!)
+          if (k < Math.floor(count / 2)) {
+            const opp = start + count - 1 - k;
+            if (opp !== a0 && opp !== c0) {
+              const oOpp = opp * 3;
+              const spineSpan = Math.hypot(
+                this.pos[oOpp] - this.pos[oa0],
+                this.pos[oOpp + 1] - this.pos[oa0 + 1],
+                this.pos[oOpp + 2] - this.pos[oa0 + 2]
+              );
+              if (spineSpan > 0.25) {
+                const ssOpp = !nodes[a0].independentWidth && !nodes[opp].independentWidth;
+                this.bendConstraints.push({
+                  a: a0,
+                  b: opp,
+                  rest: spineSpan / Math.max(1e-4, ssOpp ? effW0 : this.params.tension),
+                  latOffset: 0,
+                  isCourse: true,
+                  styleWidthScale: ssOpp,
+                  twoWay: true
+                });
+              }
+            }
+          }
         }
       }
 
@@ -1125,11 +1273,20 @@ export class YarnPhysicsSolver {
             const pB = resolveShearParent(ndB, false);
             const pARound = nodes[pA].round;
             const pBRound = nodes[pB].round;
-            // Skip shear bridging across `k2` skipped-parent valleys (`cycParentGap > 1`)!
+            // On a multi-tube join round (`branchJoinMap[r]`), symmetric sibling branches share the SAME
+            // logical round layer (e.g. both Left Ear R8 & Right Ear R8!) — NEVER drop the front/back saddle 4-sided quads!
+            const joinSources = graph.branchJoinMap?.[r];
+            const isJoinSaddleBridge = Boolean(
+              joinSources &&
+                pARound !== pBRound &&
+                joinSources.includes(pARound) &&
+                joinSources.includes(pBRound)
+            );
+            // Skip shear bridging across `k2` skipped-parent valleys (`cycParentGap > 1`) on single-tube rounds!
             const pRingCnt = graph.roundRanges[pARound]?.count ?? 1;
             const rawParentGap = Math.abs(nodes[pB].indexInRound - nodes[pA].indexInRound);
             const cycParentGap = Math.min(rawParentGap, pRingCnt - rawParentGap);
-            if (pA !== pB && pARound === pBRound && cycParentGap <= 1) {
+            if (pA !== pB && ((pARound === pBRound && cycParentGap <= 1) || isJoinSaddleBridge)) {
               const postH = 0.5 * (ndA.height + ndB.height) * this.baseHeight;
               // Compute true unfolded horizontal shift of `a` relative to `pA` and `b` relative to `pB`
               // so V increases (+/-0.5W) and A decreases (1.5W span) NEVER suffer phantom shear stretching!
@@ -1296,20 +1453,42 @@ export class YarnPhysicsSolver {
       }
     }
 
-    // Single-point slip-stitch kiss (`引拔相连`) joining the two round tubes ONLY at their tangent stitch!
-    // Never flattens the ear walls or pinches the outer 24X head ring into a flat belt.
+    // Tight slip-stitch kiss (`引拔相连`) locking the symmetric branch seam stitches cleanly together,
+    // plus saddle top-bridge edges closing the Front & Back 4-sided saddle quads (`L[11] <-> R[6]`, `R[5] <-> L[0]`)!
     if (graph.joinSeamPairs && graph.joinSeamPairs.length > 0) {
       for (const [u, v] of graph.joinSeamPairs) {
         this.edges.push({
           a: u,
           b: v,
-          rest: this.baseHeight * 0.55,
+          rest: this.baseHeight * 0.32,
           restH: 0,
           latOffset: 0,
           kind: "course",
-          compliance: 0.004,
-          styleWidthScale: true
+          compliance: 0.001,
+          styleWidthScale: false,
+          isClosingRing: true
         });
+      }
+    }
+    if (graph.joinOrderedParents) {
+      for (const parents of Object.values(graph.joinOrderedParents)) {
+        const m = parents.length;
+        for (let k = 0; k < m; k++) {
+          const u = parents[k];
+          const v = parents[(k + 1) % m];
+          if (nodes[u].round !== nodes[v].round) {
+            this.edges.push({
+              a: u,
+              b: v,
+              rest: this.baseHeight * 0.92,
+              restH: 0,
+              latOffset: 0,
+              kind: "course",
+              compliance: 0.008,
+              styleWidthScale: true
+            });
+          }
+        }
       }
     }
     // Gentle hoop roundness chords on slender branch tubes (e.g. 12X bunny ears) so each ear
@@ -1492,9 +1671,9 @@ export class YarnPhysicsSolver {
             const areaMag = Math.hypot(ax, ay, az);
             if (areaMag < 1e-5) continue;
             // Realistic hand-stuffing pressure zoning for multi-tube dolls:
-            // - Slender branch tubes (ears / limbs) are lightly stuffed (~0.36x) so they stay plump & parallel
-            //   instead of blowing out their root seam;
-            // - Main joined chamber puffs generously sideways (chubby cheeks) & gently flatter vertically (plump dumpling head)!
+            // - Slender branch tubes (ears / limbs) are plumply & roundly stuffed (~0.74x);
+            // - Main joined chamber inflates ISOTROPICALLY in all 3 axes (plump round cheeks & smooth ear-to-head slope,
+            //   never artificially squashed vertically into a flat shelf or double-lobed chin)!
             let zoneMult = 1.0;
             let xMult = 1.0, yMult = 1.0, zMult = 1.0;
             if (graph.hasBranchJoin) {
@@ -1502,13 +1681,13 @@ export class YarnPhysicsSolver {
               const isBranchTube = Boolean(rdMeta?.branch && rdMeta.branch.branchId !== "main");
               const isJoinTransition = Boolean(rdMeta?.branch?.joinSourceRounds);
               if (isBranchTube) {
-                zoneMult = 0.62;
+                zoneMult = 0.74;
               } else if (isJoinTransition) {
-                zoneMult = 0.72;
+                zoneMult = 0.88;
               } else {
-                xMult = 1.10;
-                zMult = 1.12;
-                yMult = 0.76;
+                xMult = 1.02;
+                zMult = 1.04;
+                yMult = 1.00;
               }
             }
             const baseScale = areaMag > 2.2 ? (pressure * 0.25 * 2.2) / areaMag : pressure * 0.25;
@@ -1549,16 +1728,16 @@ export class YarnPhysicsSolver {
             }
           };
           // Seal ALL Magic Ring top caps (R0 + every parallel branch start, plump & circular!)
-          // Skip sealing R0 if it starts from an open Chain Ring (`8ch引拔成环`)!
+          // Only skip sealing R0 for truly wide open lace rings (`>= 12ch`)!
           for (let rIdx = 0; rIdx < Math.min(limit, roundRanges.length); rIdx++) {
             if (rIdx === 0 || graph.rounds[rIdx]?.branch?.isBranchStart) {
-              if (graph.rounds[rIdx]?.chainRingSize) continue;
-              const capMult = graph.hasBranchJoin && graph.rounds[rIdx]?.branch?.branchId !== "main" ? 0.62 : 1.0;
+              if ((graph.rounds[rIdx]?.chainRingSize ?? 0) >= 12) continue;
+              const capMult = graph.hasBranchJoin && graph.rounds[rIdx]?.branch?.branchId !== "main" ? 0.92 : 1.0;
               addCapPressure(rIdx, -orientSign, capMult);
             }
           }
           if (isClosedStuffedDoll && this.closedBottomRound > 0) {
-            addCapPressure(this.closedBottomRound, orientSign, graph.hasBranchJoin ? 0.72 : 1.0);
+            addCapPressure(this.closedBottomRound, orientSign, 1.0);
           }
 
           const invAct = 1 / activeCount;
@@ -1684,8 +1863,12 @@ export class YarnPhysicsSolver {
               pos[o + 2] += (dz / rad) * pull;
             }
           }
-          // Subtle natural bottom seating flattening when stuffed (bottom 3 rounds rest flat like a real plush!)
-          if (stuffing > 0.2 && this.growDir === -1) {
+          // Subtle natural bottom seating flattening ONLY for tall sitting dolls (skip abrupt-decrease round heads
+          // like `18A` so a steep bottom closure never buckles inward into a double-lobed chin cleft!)
+          const prevCloseCnt = roundRanges[Math.max(0, this.closedBottomRound - 2)]?.count ?? 0;
+          const prevPrevCloseCnt = roundRanges[Math.max(0, this.closedBottomRound - 3)]?.count ?? prevCloseCnt;
+          const hasSteepBottomDrop = prevPrevCloseCnt > 0 && prevCloseCnt < prevPrevCloseCnt * 0.62;
+          if (stuffing > 0.2 && this.growDir === -1 && !hasSteepBottomDrop) {
             const seatStart = Math.max(0, this.closedBottomRound - 2);
             const seatRefRange = roundRanges[seatStart];
             if (seatRefRange && seatRefRange.count > 0) {
@@ -1879,8 +2062,9 @@ export class YarnPhysicsSolver {
         }
       }
 
-      // 7. Second-order Bending Elasticity + Linear Local Smoothness
+      // 7. Second-order Bending Elasticity + Rest-Curvature Fabric Firmness (`twoWay`) + Linear Smoothness
       const bendK = stiff * 0.15;
+      const firmnessK = Math.pow(Math.max(0, Math.min(1, this.params.bendingStiffness)), 1.15) * 0.36;
       for (let bIdx = 0; bIdx < this.bendConstraints.length; bIdx++) {
         const bc = this.bendConstraints[bIdx];
         if (nodes[bc.a].round >= limit || nodes[bc.b].round >= limit) continue;
@@ -1899,7 +2083,11 @@ export class YarnPhysicsSolver {
           : bc.latOffset > 0
           ? Math.hypot(bc.rest * hScale, bc.latOffset * wScale * (1 + avgEpsW))
           : bc.rest * hScale;
-        if (dist < rest) {
+        if (bc.twoWay) {
+          const corr = ((dist - rest) / dist) * firmnessK;
+          pos[oa] += dx * corr; pos[oa + 1] += dy * corr; pos[oa + 2] += dz * corr;
+          pos[ob] -= dx * corr; pos[ob + 1] -= dy * corr; pos[ob + 2] -= dz * corr;
+        } else if (dist < rest) {
           const corr = ((dist - rest) / dist) * bendK;
           pos[oa] += dx * corr; pos[oa + 1] += dy * corr; pos[oa + 2] += dz * corr;
           pos[ob] -= dx * corr; pos[ob + 1] -= dy * corr; pos[ob + 2] -= dz * corr;
@@ -1935,6 +2123,33 @@ export class YarnPhysicsSolver {
         capsuleDiameter,
         0.26
       );
+
+      // Re-lock multi-tube slip-stitch join seam pairs (`引拔相连`) after capsule repulsion
+      // so interlocked seam stitches never get pried open into a gap between joined ears/legs!
+      const seamPairs = graph.joinSeamPairs;
+      if (seamPairs && seamPairs.length > 0) {
+        const seamRest = this.baseHeight * 0.34 * tension;
+        for (let sIdx = 0; sIdx < seamPairs.length; sIdx++) {
+          const seamU: number = seamPairs[sIdx][0];
+          const seamV: number = seamPairs[sIdx][1];
+          if (nodes[seamU].round >= limit || nodes[seamV].round >= limit) continue;
+          const ou = seamU * 3;
+          const ov = seamV * 3;
+          const dx = pos[ov] - pos[ou];
+          const dy = pos[ov + 1] - pos[ou + 1];
+          const dz = pos[ov + 2] - pos[ou + 2];
+          const d = Math.hypot(dx, dy, dz) + 1e-6;
+          if (d > seamRest) {
+            const corr = ((d - seamRest) / d) * 0.46;
+            pos[ou] += dx * corr;
+            pos[ou + 1] += dy * corr;
+            pos[ou + 2] += dz * corr;
+            pos[ov] -= dx * corr;
+            pos[ov + 1] -= dy * corr;
+            pos[ov + 2] -= dz * corr;
+          }
+        }
+      }
 
       // 8b. Coupled Open-Bonnet Hood Cloth Physics + Two-Way d_min Clearance Contact (outer stretches, inner squeezes!)
       if (allowStuffing && this.hoodCloth.isActive() && limit >= roundRanges.length) {

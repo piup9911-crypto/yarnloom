@@ -997,12 +997,12 @@ function buildTopologyShellData(
 
   const autoTopCap =
     !firstRound.isOpen &&
-    !graph.rounds[firstRound.roundIndex]?.chainRingSize &&
+    (graph.rounds[firstRound.roundIndex]?.chainRingSize ?? 0) < 12 &&
     firstRound.verts.length >= 3 &&
     (alignedRounds.length === 1 || firstRound.verts.length <= Math.max(12, maxRoundCount * 0.65));
   const shouldCloseTop =
     !firstRound.isOpen &&
-    !graph.rounds[firstRound.roundIndex]?.chainRingSize &&
+    (graph.rounds[firstRound.roundIndex]?.chainRingSize ?? 0) < 12 &&
     firstRound.verts.length >= 3 &&
     (opts.closeTopCap !== undefined ? opts.closeTopCap : autoTopCap);
 

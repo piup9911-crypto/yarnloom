@@ -118,6 +118,29 @@ describe("Phase 1: Generic Multi-Tube Join / Branch Merge Engine", () => {
       ...Array.from({ length: graph.roundRanges[13].count }, (_, k) => solver.pos[(graph.roundRanges[13].start + k) * 3])
     );
     expect(earRMinX - earLMaxX).toBeLessThan(0.8);
+    // Tight slip-stitch join seam (`引拔相连`) locking inner ear vertices together without a saddle gap
+    const seam = graph.joinSeamPairs![0];
+    const seamDist = Math.hypot(
+      solver.pos[seam[1] * 3] - solver.pos[seam[0] * 3],
+      solver.pos[seam[1] * 3 + 1] - solver.pos[seam[0] * 3 + 1],
+      solver.pos[seam[1] * 3 + 2] - solver.pos[seam[0] * 3 + 2]
+    );
+    expect(seamDist).toBeLessThan(0.55);
+    // Smooth convex chin (`R18: 18A` must NOT Euler-buckle into a double-lobed cleft!)
+    const chinDecRg = graph.roundRanges[24];
+    const chinDecC = roundCenter(24);
+    let chinMinR = Infinity;
+    let chinMaxR = 0;
+    for (let k = 0; k < chinDecRg.count; k++) {
+      const o = (chinDecRg.start + k) * 3;
+      const d = Math.hypot(solver.pos[o] - chinDecC.x, solver.pos[o + 2] - chinDecC.z);
+      if (d < chinMinR) chinMinR = d;
+      if (d > chinMaxR) chinMaxR = d;
+    }
+    expect(chinMaxR / Math.max(0.1, chinMinR)).toBeLessThan(1.38);
+    // Domed rounded ear tips (R1 rises cleanly above R2 instead of a flat tin-can cap)
+    expect(earLTip.y - roundCenter(1).y).toBeGreaterThan(0.32);
+    expect(earRTip.y - roundCenter(8).y).toBeGreaterThan(0.32);
     expect(earLTip.y).toBeGreaterThan(joinRing.y + 3.0);
     expect(earRTip.y).toBeGreaterThan(joinRing.y + 3.0);
     // Strict monotonic downward continuity from ear bases -> join ring -> upper head -> equator -> chin!

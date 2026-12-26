@@ -538,11 +538,11 @@ export function buildSolidKnitClothMesh(opts: SolidKnitClothOptions): THREE.Mesh
   const s01 = new Float32Array(9);
 
   // 1. Magic-Ring Top Caps (R0 + every parallel branch start, e.g. twin bunny ear tips!)
-  // Skip closing R0 when it starts from an open Chain Ring (`8ch引拔成环`)!
+  // Only skip closing R0 for truly wide open lace chain rings (`>= 12ch`); packed rings pull tight!
   if (isRoundMode && limitR >= 1 && (opts.closeTopCap ?? true)) {
     for (let capR = 0; capR < limitR; capR++) {
       if (capR !== 0 && !graph.rounds[capR]?.branch?.isBranchStart) continue;
-      if (graph.rounds[capR]?.chainRingSize) continue;
+      if ((graph.rounds[capR]?.chainRingSize ?? 0) >= 12) continue;
       const r0 = graph.roundRanges[capR];
       if (!r0 || r0.count < 3) continue;
       let cx = 0, cy = 0, cz = 0, cnx = 0, cny = 0, cnz = 0, cr = 0, cg = 0, cb = 0;
